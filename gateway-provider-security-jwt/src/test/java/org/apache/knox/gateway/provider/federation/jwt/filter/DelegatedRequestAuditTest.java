@@ -26,6 +26,7 @@ import static org.junit.Assert.assertTrue;
 import java.lang.reflect.Field;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Properties;
@@ -209,6 +210,8 @@ public class DelegatedRequestAuditTest {
     EasyMock.expect(mock.getHeader("Authorization"))
         .andReturn(JWTFederationFilter.BEARER + " " + jwt.serialize()).anyTimes();
     EasyMock.expect(mock.getHeader(SERVER_NAME_HEADER)).andReturn(DEST_SERVICE).anyTimes();
+    EasyMock.expect(mock.getHeaders(SERVER_NAME_HEADER))
+        .andAnswer(() -> Collections.enumeration(Collections.singletonList(DEST_SERVICE))).anyTimes();
     EasyMock.expect(mock.getRequestURI()).andReturn(REQUEST_URI).anyTimes();
     EasyMock.expect(mock.getRequestURL()).andReturn(new StringBuffer(SOURCE_URI)).anyTimes();
     final HttpServletResponse response = EasyMock.createNiceMock(HttpServletResponse.class);

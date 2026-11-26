@@ -25,6 +25,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -94,6 +95,8 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
     for (final Map.Entry<String, String> header : headers.entrySet()) {
       EasyMock.expect(request.getHeader(header.getKey())).andReturn(header.getValue()).anyTimes();
+      EasyMock.expect(request.getHeaders(header.getKey()))
+          .andAnswer(() -> Collections.enumeration(Collections.singletonList(header.getValue()))).anyTimes();
     }
     EasyMock.expect(request.getRequestURI()).andReturn(REQUEST_URI).anyTimes();
     EasyMock.replay(request);

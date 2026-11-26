@@ -20,6 +20,7 @@ package org.apache.knox.gateway.provider.federation.jwt.filter;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -38,9 +39,9 @@ import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudience
 /**
  * Covers the actor-sub binding check: {@link
  * K8sDestinationAudienceValidator#ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM} nesting {@link
- * K8sDestinationAudienceValidator#ENFORCE_ACT_SUB_IS_SERVICE_ACCOUNT_PARAM}, the unconditional
- * source-header presence/parseability requirement, act-chain ordering (only the most recent actor
- * is ever compared), and malformed-chain/missing-sub handling.
+ * K8sDestinationAudienceValidator#ENFORCE_ACT_SUB_IS_SERVICE_ACCOUNT_PARAM}, when the source
+ * header's value is needed, act-chain ordering (only the most recent actor is ever compared), and
+ * malformed-chain/missing-sub handling.
  *
  * <p>Every test here uses the same destination and {@code aud}: destination namespace {@code ns}
  * from {@link #SPIFFE_HEADER}, and a two-label DNS-form {@code aud} of {@code https://svc.ns},
@@ -195,33 +196,82 @@ public class K8sActorSubjectBindingTest {
     assertTrue(validator.validate(request, delegationTokenWithActClaim(actClaim, AUD), null).isValid());
   }
 
-  // ---- a configured source header must be present and parseable, unconditionally ----
+  // ---- the source header is read where its value is needed ----
 
   @Test
-  public void testSourceHeaderMissingFailsEvenWhenActSubCheckDisabled() throws Exception {
+  public void testSourceHeaderMissingIsAcceptedWhenActSubCheckDisabled() throws Exception {
     final Map<String, String> params = baseParams();
     params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    final K8sDestinationAudienceValidator validator = init(params);
+    // Nothing on this request needs the source identity: the check is off, and the entry's host
+    // carries its own namespace.
+    final HttpServletRequest request = requestWithHeaders(baseHeaders());
+    assertTrue(validator.validate(request,
+        delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null).isValid());
+  }
+
+  @Test
+  public void testSourceHeaderMissingFailsWhenTheActSubCheckWillRun() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM, "true");
     final K8sDestinationAudienceValidator validator = init(params);
     final HttpServletRequest request = requestWithHeaders(baseHeaders());
     final AudienceValidationResult result =
         validator.validate(request, delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null);
     assertFalse(result.isValid());
-    assertTrue(result.message().contains("source SPIFFE id"));
-    assertTrue(result.message().contains(SOURCE_SPIFFE_HEADER));
+    assertTrue(result.message(), result.message().contains("source SPIFFE id"));
+    assertTrue(result.message(), result.message().contains(SOURCE_SPIFFE_HEADER));
   }
 
   @Test
-  public void testSourceHeaderUnparseableFailsEvenWhenActSubCheckDisabled() throws Exception {
+  public void testSourceHeaderMissingIsAcceptedWhenTheTokenCarriesNoActClaim() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM, "true");
+    final K8sDestinationAudienceValidator validator = init(params);
+    // The check has no actor to compare, so it does not run and the identity is not needed.
+    final HttpServletRequest request = requestWithHeaders(baseHeaders());
+    assertTrue(validator.validate(request, nonDelegationToken(AUD), null).isValid());
+  }
+
+  @Test
+  public void testSourceHeaderCarriedTwiceIsUnusableWhenTheActSubCheckWillRun() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM, "true");
+    final K8sDestinationAudienceValidator validator = init(params);
+    final Map<String, String> headers = baseHeaders();
+    headers.put(SOURCE_SPIFFE_HEADER, SOURCE_SPIFFE_VALUE);
+    final HttpServletRequest request =
+        requestWithHeaders(headers, Collections.singleton(SOURCE_SPIFFE_HEADER));
+    final AudienceValidationResult result =
+        validator.validate(request, delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("source SPIFFE id"));
+  }
+
+  @Test
+  public void testNamespacelessEntryNeedsTheSourceIdentityEvenWithTheCheckDisabled() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    final K8sDestinationAudienceValidator validator = init(params);
+    // A one-label host takes its namespace from the source identity, so this entry needs it.
+    final AudienceValidationResult result = validator.validate(requestWithHeaders(baseHeaders()),
+        delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), "https://svc"), null);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("no source SPIFFE id is available"));
+  }
+
+  @Test
+  public void testSourceHeaderUnparseableIsAcceptedWhenActSubCheckDisabled() throws Exception {
     final Map<String, String> params = baseParams();
     params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
     final K8sDestinationAudienceValidator validator = init(params);
     final Map<String, String> headers = baseHeaders();
     headers.put(SOURCE_SPIFFE_HEADER, "not-a-spiffe-id");
-    final HttpServletRequest request = requestWithHeaders(headers);
-    final AudienceValidationResult result =
-        validator.validate(request, delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null);
-    assertFalse(result.isValid());
-    assertTrue(result.message().contains("source SPIFFE id"));
+    assertTrue(validator.validate(requestWithHeaders(headers),
+        delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null).isValid());
   }
 
   @Test

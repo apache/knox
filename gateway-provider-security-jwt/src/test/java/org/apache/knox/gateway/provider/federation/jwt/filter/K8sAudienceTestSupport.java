@@ -17,9 +17,13 @@
  */
 package org.apache.knox.gateway.provider.federation.jwt.filter;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import jakarta.servlet.FilterConfig;
 import jakarta.servlet.http.HttpServletRequest;
@@ -47,9 +51,23 @@ final class K8sAudienceTestSupport {
   }
 
   static HttpServletRequest requestWithHeaders(final Map<String, String> headers) {
+    return requestWithHeaders(headers, Collections.emptySet());
+  }
+
+  /**
+   * @param repeated the headers from {@code headers} to deliver twice, which the validator treats
+   *     as ambiguous about which component set them
+   */
+  static HttpServletRequest requestWithHeaders(final Map<String, String> headers,
+      final Set<String> repeated) {
     final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
     for (final Map.Entry<String, String> entry : headers.entrySet()) {
       EasyMock.expect(request.getHeader(entry.getKey())).andReturn(entry.getValue()).anyTimes();
+      final List<String> values = repeated.contains(entry.getKey())
+          ? Arrays.asList(entry.getValue(), entry.getValue())
+          : Collections.singletonList(entry.getValue());
+      EasyMock.expect(request.getHeaders(entry.getKey()))
+          .andAnswer(() -> Collections.enumeration(values)).anyTimes();
     }
     EasyMock.replay(request);
     return request;
