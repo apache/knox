@@ -149,7 +149,8 @@ local users, attributes resolved from a **user-parameter provider**.
 
 If `user.params.provider.ldap.url` is set, KnoxIDF looks up the authenticated user in LDAP and adds
 the resolved attributes to the token (and to the UserInfo response). If it is **absent**, an
-`EmptyUserParamsProvider` is used and no LDAP lookup occurs.
+`EmptyUserParamsProvider` is used and no LDAP lookup occurs. To read the user from the Knox embedded
+LDAP server, [use the Knox LDAP service](#using-the-knox-ldap-service) instead of an LDAP URL.
 
 The token endpoint (`authorization_code` and `refresh_token` grants) and UserInfo each do their own
 lookup. Set `knoxidf.token.user.params.enabled=false` to skip the lookup on the token endpoint when
@@ -169,6 +170,7 @@ service starts.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
+| `user.params.provider.ldap.use.ldap.service` | `false` | When `true`, the user is read through the [Knox LDAP service](#using-the-knox-ldap-service) and every other parameter in this table is ignored. Requires `gateway.ldap.enabled=true`; otherwise a warning is logged and the parameters below apply. |
 | `user.params.provider.ldap.url` | (none) | LDAP(S) URL. Its presence selects the LDAP provider; absence selects the no-op provider. |
 | `user.params.provider.ldap.baseDn` | `dc=hadoop,dc=apache,dc=org` | Base DN. |
 | `user.params.provider.ldap.groupSearchBase` | `ou=groups,<baseDn>` | Groups (roles) are looked up directly under this DN. The default matches where the Knox embedded LDAP server's roles-lookup interceptor publishes roles. |
@@ -194,6 +196,32 @@ roles-lookup interceptor enabled), bind as its configured bind user:
 <param><name>user.params.provider.ldap.systemUser</name><value>uid=proxy-user,ou=people,dc=proxy,dc=com</value></param>
 <param><name>user.params.provider.ldap.systemPasswordAlias</name><value>gateway_ldap_bind_password</value></param>
 ```
+
+#### Using the Knox LDAP service
+
+When the gateway runs the [Knox LDAP service](../service_ldap_server.md) (`gateway.ldap.enabled=true`
+in `gateway-site.xml`), KnoxIDF can read users through it in-process, the same way the
+`HadoopGroupProvider` does with `use.ldap.service`:
+
+```xml
+<param><name>user.params.provider.ldap.use.ldap.service</name><value>true</value></param>
+```
+
+This takes precedence over `user.params.provider.ldap.url`. No LDAP URL, bind user or password
+alias is needed. The search runs below the service's `gateway.ldap.base.dn` for `(uid=<username>)`,
+through the service's interceptors and backends, so it always follows the configured backend. The
+claims are mapped from the same attributes (`cn`, `sn`, `givenName`, `mail`).
+
+The `roles` claim holds every group the Knox LDAP service resolves for the user, which is the set
+the `HadoopGroupProvider` sees with `use.ldap.service`. With the
+[roles-lookup interceptor](../service_ldap_server.md#roles-lookup-interceptor-roleslookup) these are
+the user's roles. Unlike the LDAP URL provider, the groups are not restricted to those directly
+under `groupSearchBase`.
+
+If the Knox LDAP service is not enabled, KnoxIDF logs a warning when the service starts and falls back to
+`user.params.provider.ldap.url`, or to no user parameters if no URL is set. As with the LDAP URL
+provider, `knoxidf.token.user.params.enabled=false` skips the lookup on the token endpoint, and a
+failed lookup is handled as described above.
 
 ## Token exchange and delegation
 

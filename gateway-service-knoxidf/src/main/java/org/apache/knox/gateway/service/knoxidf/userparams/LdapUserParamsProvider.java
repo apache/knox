@@ -18,7 +18,6 @@ package org.apache.knox.gateway.service.knoxidf.userparams;
 
 import org.apache.knox.gateway.i18n.messages.MessagesFactory;
 import org.apache.knox.gateway.service.knoxidf.KnoxIDFMessages;
-import org.apache.knox.gateway.service.knoxidf.OIDCScope;
 import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.knox.gateway.services.ServiceType;
 import org.apache.knox.gateway.services.security.AliasService;
@@ -43,7 +42,6 @@ import java.util.Hashtable;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 public class LdapUserParamsProvider implements UserParamsProvider {
     private static final KnoxIDFMessages LOG = MessagesFactory.get(KnoxIDFMessages.class);
@@ -71,7 +69,9 @@ public class LdapUserParamsProvider implements UserParamsProvider {
     // The search filter argument JNDI replaces with the username (user search) or the user DN (group search).
     private static final String FILTER_ARGUMENT = "{0}";
     private static final String MEMBER_OF = "memberOf";
-    private static final String[] ATTRIBUTES = {"cn", "sn", "givenName", "mail", MEMBER_OF};
+    private static final String[] ATTRIBUTES = {
+            UserParamsClaims.CN, UserParamsClaims.SN, UserParamsClaims.GIVEN_NAME, UserParamsClaims.MAIL, MEMBER_OF
+    };
 
     private final String ldapUrl;
     private final String ldapBaseDn;
@@ -143,12 +143,11 @@ public class LdapUserParamsProvider implements UserParamsProvider {
             return userParams;
         }
 
-        Set<String> requestedClaims = OIDCScope.claimsForScopes(scope);
-
         LdapContext ctx = null;
         try {
             checkSearchFilters();
             ctx = createSystemContext();
+            final LdapContext context = ctx;
 
             // Always close the enumeration: LdapContext.close() alone does not release the
             // per-search cursor, so leaking these under load can exhaust server-side resources
@@ -161,38 +160,13 @@ public class LdapUserParamsProvider implements UserParamsProvider {
                     Attributes attrs = sr.getAttributes();
                     String userDn = sr.getNameInNamespace();
 
-                    // --- OIDC standard claims ---
-                    if (requestedClaims.contains("sub")) {
-                        userParams.put("sub", subjectName);
-                    }
-                    if (requestedClaims.contains("name")) {
-                        userParams.put("name", getAttr(attrs, "cn"));
-                    }
-                    if (requestedClaims.contains("family_name")) {
-                        userParams.put("family_name", getAttr(attrs, "sn"));
-                    }
-                    if (requestedClaims.contains("given_name")) {
-                        userParams.put("given_name", getAttr(attrs, "givenName"));
-                    }
-                    if (requestedClaims.contains("email")) {
-                        userParams.put("email", getAttr(attrs, "mail"));
-                    }
-                    if (requestedClaims.contains("email_verified")) {
-                        userParams.put("email_verified", Boolean.TRUE);
-                    }
-
-                    // --- Custom: roles ---
-                    if (requestedClaims.contains("roles")) {
+                    userParams.putAll(UserParamsClaims.toClaims(subjectName, scope, attributeName -> getAttr(attrs, attributeName), () -> {
                         // Prefer the user's memberOf (e.g. the Knox embedded LDAP server, whose roles-lookup
                         // interceptor publishes roles only there); fall back to searching the user's groups.
                         Attribute memberOf = attrs.get(MEMBER_OF);
                         List<String> roles = memberOf != null ? rolesFromMemberOf(memberOf) : Collections.emptyList();
-                        if (roles.isEmpty()) {
-                            roles = fetchRoles(ctx, userDn);
-                        }
-
-                        userParams.put("roles", roles);
-                    }
+                        return roles.isEmpty() ? fetchRoles(context, userDn) : roles;
+                    }));
                 }
             } finally {
                 closeEnumeration(results);
