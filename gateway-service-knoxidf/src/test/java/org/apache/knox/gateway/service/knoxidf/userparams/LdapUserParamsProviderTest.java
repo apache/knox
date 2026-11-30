@@ -293,6 +293,48 @@ public class LdapUserParamsProviderTest {
     assertTrue(userParams.isEmpty());
   }
 
+  @Test
+  public void testMissingAttributesAreLeftOut() throws Exception {
+    final Map<String, String> params = new HashMap<>();
+    params.put("user.params.provider.ldap.baseDn", "dc=proxy,dc=com");
+    params.put(LdapUserParamsProvider.LDAP_USER_SEARCH_BASE, "ou=people,dc=proxy,dc=com");
+
+    final BasicAttributes attrs = new BasicAttributes(true);
+    attrs.put("cn", "Alice Admin");
+    final Attribute memberOf = new BasicAttribute("memberOf");
+    memberOf.add("cn=analysts,ou=groups,dc=proxy,dc=com");
+    attrs.put(memberOf);
+
+    final LdapContext ctx = EasyMock.createStrictMock(LdapContext.class);
+    expect(ctx.search(eq("ou=people,dc=proxy,dc=com"), eq(LdapUserParamsProvider.DEFAULT_USER_SEARCH_FILTER),
+        aryEq(new Object[]{"alice"}), EasyMock.anyObject(SearchControls.class)))
+        .andReturn(results(searchResult("uid=alice,ou=people,dc=proxy,dc=com", attrs)));
+    ctx.close();
+    EasyMock.replay(ctx);
+
+    final Map<String, Object> userParams = provider(params, ctx).getParamsFor("alice", ALL_SCOPES);
+
+    EasyMock.verify(ctx);
+    // No email, so no email_verified either: an unverifiable email must not be claimed verified
+    final Map<String, Object> expected = new HashMap<>();
+    expected.put("sub", "alice");
+    expected.put("name", "Alice Admin");
+    expected.put("roles", Collections.singletonList("analysts"));
+    assertEquals(expected, userParams);
+  }
+
+  @Test
+  public void testOpenidAloneIsNotLookedUp() throws Exception {
+    // A strict mock without expectations: sub comes from the subject, so LDAP must not be contacted.
+    final LdapContext ctx = EasyMock.createStrictMock(LdapContext.class);
+    EasyMock.replay(ctx);
+
+    final Map<String, Object> userParams = provider(new HashMap<>(), ctx).getParamsFor("alice", "openid offline_access");
+
+    EasyMock.verify(ctx);
+    assertEquals(Collections.singletonMap("sub", "alice"), userParams);
+  }
+
   // The provider fails closed: the bind is never attempted and the lookup reports the configuration problem.
   private static IllegalStateException assertLookupFails(LdapUserParamsProvider provider) {
     try {

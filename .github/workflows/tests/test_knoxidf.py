@@ -23,10 +23,27 @@ from requests.auth import HTTPBasicAuth
 
 from common_utils import (
     gateway_base_url,
+    knox_delete,
     knox_get,
     knox_post,
     get_token_claim,
 )
+
+# The claims the profile and email scopes map from a demo LDAP user's cn, sn, givenName and mail.
+GUEST_USER_PARAMS = {
+    "name": "Guest",
+    "family_name": "User",
+    "given_name": "Guest",
+    "email": "guest@example.org",
+    "email_verified": True,
+}
+SAM_USER_PARAMS = {
+    "name": "Sam Peterson",
+    "family_name": "Peterson",
+    "given_name": "Sam",
+    "email": "sam@example.org",
+    "email_verified": True,
+}
 
 
 class TestKnoxIDF(unittest.TestCase):
@@ -38,13 +55,38 @@ class TestKnoxIDF(unittest.TestCase):
     # server has no roles-lookup interceptor in this stack, so the flows do not request roles.
     EXPECTED_ROLES = None
 
+    # The topology whose token and /userinfo endpoints the flows use. Any KnoxIDF topology redeems
+    # the codes knoxidf-ldap issues, not only the knoxidf-token one it advertises.
+    TOKEN_TOPOLOGY = "knoxidf-token"
+
+    USERNAME = "guest"
+    PASSWORD = "guest-password"
+    EXPECTED_USER_PARAMS = GUEST_USER_PARAMS
+
     def setUp(self):
         # Get the Knox Gateway URL from environment variables
         self.base_url = gateway_base_url()
         self.knoxidf_ldap_url = f"{self.base_url}gateway/knoxidf-ldap/"
-        self.knoxidf_token_url = f"{self.base_url}gateway/knoxidf-token/"
-        self.username = "guest"
-        self.password = "guest-password"
+        # The token topology knoxidf-ldap advertises (token.exchange.topology.name)
+        self.advertised_token_url = f"{self.base_url}gateway/knoxidf-token/"
+        self.knoxidf_token_url = f"{self.base_url}gateway/{self.TOKEN_TOPOLOGY}/"
+        self.username = self.USERNAME
+        self.password = self.PASSWORD
+        # The tokens and codes issued to the user, revoked in tearDown: they count towards the
+        # gateway-wide knox.token.limit.per.user that the other suites' knoxldap tokens share.
+        self._issued_tokens = []
+
+    def tearDown(self):
+        revoke_url = f"{self.base_url}gateway/knoxldap/knoxtoken/api/v2/token/revoke"
+        for token in self._issued_tokens:
+            # Ignore failures: rotated refresh tokens and redeemed codes are already gone.
+            knox_delete(revoke_url, data=token, auth=(self.username, self.password))
+
+    def _track_tokens(self, tokens):
+        """Revoke the access and refresh token of a token response in tearDown."""
+        self._issued_tokens.extend(
+            tokens[name] for name in ("access_token", "refresh_token") if name in tokens)
+        return tokens
 
     def _assert_expires_in_relative_seconds(self, tokens):
         self.assertIn("expires_in", tokens)
@@ -65,8 +107,8 @@ class TestKnoxIDF(unittest.TestCase):
         # Construct expected values based on dynamic base_url
         expected_issuer = f"{self.knoxidf_ldap_url}knoxidf"
         expected_auth_endpoint = f"{self.knoxidf_ldap_url}knoxidf/api/v1/authorize"
-        expected_token_endpoint = f"{self.knoxidf_token_url}knoxidf/api/v1/token"
-        expected_userinfo_endpoint = f"{self.knoxidf_token_url}knoxidf/api/v1/userinfo"
+        expected_token_endpoint = f"{self.advertised_token_url}knoxidf/api/v1/token"
+        expected_userinfo_endpoint = f"{self.advertised_token_url}knoxidf/api/v1/userinfo"
         expected_jwks_uri = f"{self.knoxidf_ldap_url}knoxidf/api/v1/jwks"
 
         self.assertEqual(config.get("issuer"), expected_issuer)
@@ -115,7 +157,7 @@ class TestKnoxIDF(unittest.TestCase):
         # endpoint is advertised on the token-exchange topology (token.exchange.topology.name).
         expected_issuer = f"{self.knoxidf_ldap_url}knoxidf"
         expected_auth_endpoint = f"{self.knoxidf_ldap_url}knoxidf/api/v1/authorize"
-        expected_token_endpoint = f"{self.knoxidf_token_url}knoxidf/api/v1/token"
+        expected_token_endpoint = f"{self.advertised_token_url}knoxidf/api/v1/token"
         expected_jwks_uri = f"{self.knoxidf_ldap_url}knoxidf/api/v1/jwks"
 
         self.assertEqual(metadata.get("issuer"), expected_issuer)
@@ -171,35 +213,10 @@ class TestKnoxIDF(unittest.TestCase):
         """
         Test OIDC Authorization Code Flow with Refresh Token.
         """
-        # 1. Register client
-        client_id, client_secret = self._register_test_client()
-
-        # 2. Authorize (with Basic Auth for the user 'guest'). Consent is auto-granted by the
-        # server (knoxidf.auto.consent.enabled=true in the topology), not by any client parameter.
-        params = {
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": "http://localhost/callback",
-            "scope": self._scope("openid offline_access"),
-            "state": "test_state",
-        }
-        code = self._authorize_get_code(params, expect_state="test_state")
-
-        # 3. Exchange code for tokens
+        # 1.-3. Register a client, authorize and exchange the code for tokens
+        client_id, client_secret, tokens = self._authorization_code_tokens(
+            self._scope("openid offline_access"))
         token_url = f"{self.knoxidf_token_url}knoxidf/api/v1/token"
-        print(f"Exchanging code for tokens at: {token_url}")
-        data = {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": "http://localhost/callback",
-            "client_id": client_id,
-            "client_secret": client_secret
-        }
-        response = knox_post(token_url, data=data, verify=False)
-        if response.status_code != 200:
-            print(f"Code exchange error: {response.text}")
-        self.assertEqual(response.status_code, 200)
-        tokens = response.json()
         self.assertIn("access_token", tokens)
         self.assertIn("id_token", tokens)
         self.assertIn("refresh_token", tokens)
@@ -221,7 +238,7 @@ class TestKnoxIDF(unittest.TestCase):
         }
         response = knox_post(token_url, data=data, verify=False)
         self.assertEqual(response.status_code, 200)
-        new_tokens = response.json()
+        new_tokens = self._track_tokens(response.json())
         self.assertIn("access_token", new_tokens)
         self.assertIn("refresh_token", new_tokens)
         self.assertEqual(new_tokens["issued_token_type"], "urn:ietf:params:oauth:token-type:jwt")
@@ -252,6 +269,26 @@ class TestKnoxIDF(unittest.TestCase):
         # Unauthorized (a plain sendError HTML page, not the JSON invalid_grant body the
         # resource would emit) -- the request never reaches handleRefreshToken.
         self.assertEqual(response.status_code, 401)
+
+    def test_user_params_claims(self):
+        """
+        The access token and /userinfo carry the claims the profile and email scopes map from the
+        user's LDAP entry, and the roles if the roles scope is requested.
+        """
+        _, _, tokens = self._authorization_code_tokens(self._scope("openid profile email"))
+        access_token = tokens["access_token"]
+        userinfo = self._userinfo(access_token)
+
+        expected = {"sub": self.username, **self.EXPECTED_USER_PARAMS}
+        for claim, value in expected.items():
+            self.assertEqual(value, get_token_claim(access_token, claim), f"access token {claim}")
+            self.assertEqual(value, userinfo.get(claim), f"/userinfo {claim}")
+
+        self._assert_roles(tokens)
+        if self.EXPECTED_ROLES is None:
+            self.assertNotIn("roles", userinfo)
+        else:
+            self.assertEqual(sorted(self.EXPECTED_ROLES), sorted(userinfo.get("roles") or []))
 
     def test_authorization_code_flow_pkce_s256(self):
         """
@@ -288,7 +325,7 @@ class TestKnoxIDF(unittest.TestCase):
         }
         response = knox_post(token_url, data=data)
         self.assertEqual(response.status_code, 200)
-        tokens = response.json()
+        tokens = self._track_tokens(response.json())
         self.assertIn("access_token", tokens)
         self._assert_roles(tokens)
 
@@ -390,6 +427,49 @@ class TestKnoxIDF(unittest.TestCase):
         print(f"Registration response: {reg_info}")
         return reg_info["client_id"], reg_info["client_secret"]
 
+    def _authorization_code_tokens(self, scope, knoxidf_token_url=None):
+        """
+        Register a client and run an authorization code flow for scope, exchanging the code at the
+        token endpoint of knoxidf_token_url (by default, of TOKEN_TOPOLOGY). Returns the client's
+        id and secret and the token response.
+        """
+        client_id, client_secret = self._register_test_client()
+
+        # Authorize (with Basic Auth for the user). Consent is auto-granted by the server
+        # (knoxidf.auto.consent.enabled=true in the topology), not by any client parameter.
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": "http://localhost/callback",
+            "scope": scope,
+            "state": "test_state",
+        }
+        code = self._authorize_get_code(params, expect_state="test_state")
+
+        token_url = f"{knoxidf_token_url or self.knoxidf_token_url}knoxidf/api/v1/token"
+        print(f"Exchanging code for tokens at: {token_url}")
+        data = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "http://localhost/callback",
+            "client_id": client_id,
+            "client_secret": client_secret
+        }
+        response = knox_post(token_url, data=data, verify=False)
+        if response.status_code != 200:
+            print(f"Code exchange error: {response.text}")
+        self.assertEqual(response.status_code, 200)
+        return client_id, client_secret, self._track_tokens(response.json())
+
+    def _userinfo(self, access_token, knoxidf_token_url=None):
+        """GET /userinfo of knoxidf_token_url (by default, of TOKEN_TOPOLOGY) with access_token."""
+        userinfo_url = f"{knoxidf_token_url or self.knoxidf_token_url}knoxidf/api/v1/userinfo"
+        response = knox_get(userinfo_url, headers={"Authorization": f"Bearer {access_token}"})
+        if response.status_code != 200:
+            print(f"/userinfo error: {response.text}")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
     def _scope(self, scope):
         """The scope an authorization code flow requests, plus roles if roles are expected."""
         return scope if self.EXPECTED_ROLES is None else f"{scope} roles"
@@ -422,7 +502,9 @@ class TestKnoxIDF(unittest.TestCase):
         if expect_state is not None:
             self.assertIn("state", query_params)
             self.assertEqual(query_params["state"][0], expect_state)
-        return query_params["code"][0]
+        code = query_params["code"][0]
+        self._issued_tokens.append(code)
+        return code
 
     @staticmethod
     def _s256_challenge(code_verifier):

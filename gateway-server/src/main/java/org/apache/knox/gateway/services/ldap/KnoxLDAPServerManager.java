@@ -28,6 +28,7 @@ import org.apache.directory.api.ldap.model.entry.Entry;
 import org.apache.directory.api.ldap.model.entry.Value;
 import org.apache.directory.api.ldap.model.exception.LdapException;
 import org.apache.directory.api.ldap.model.exception.LdapInvalidDnException;
+import org.apache.directory.api.ldap.model.filter.FilterEncoder;
 import org.apache.directory.api.ldap.model.message.SearchRequest;
 import org.apache.directory.api.ldap.model.message.SearchRequestImpl;
 import org.apache.directory.api.ldap.model.message.SearchScope;
@@ -62,6 +63,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -643,40 +645,70 @@ public class KnoxLDAPServerManager {
      * @return the group names and whether the roles lookup was applied
      */
     public UserGroupsLookupResult lookupUserGroups(String username) throws Exception {
+        final UserLookupResult result = lookupUser(username);
+        return new UserGroupsLookupResult(result.groups(), result.rolesLookupApplied());
+    }
+
+    /**
+     * Get a user's entry from the configured backend: the requested attributes, the groups and whether
+     * the roles lookup interceptor ran the roles lookup for that user
+     * @param username The username
+     * @param attributeNames The attributes to return, if the user entry has them
+     * @return the user's attributes (the first value of each, keyed by the requested name), groups and
+     *         whether the roles lookup was applied
+     */
+    public UserLookupResult lookupUser(String username, String... attributeNames) throws Exception {
         SearchRequest searchRequest = new SearchRequestImpl();
         searchRequest.setBase(new Dn(directoryService.getSchemaManager(), baseDn));
         searchRequest.setScope(SearchScope.SUBTREE);
-        searchRequest.setFilter("(uid=" + username + ")");
+        // Escape the username: a value such as "*" would otherwise match any user
+        searchRequest.setFilter("(uid=" + FilterEncoder.encodeFilterValue(username) + ")");
         searchRequest.addAttributes("*");
 
-        List<String> groups = new ArrayList<>();
-        boolean userFound = false;
         try (Cursor<Entry> cursor = directoryService.getAdminSession().search(searchRequest)) {
             if (cursor.next()) {
-                userFound = true;
                 Entry entry = cursor.get();
-                Attribute memberOf = entry.get("memberOf");
-                if (memberOf != null) {
-                    for (Value value : memberOf) {
-                        try {
-                            Dn groupDn = new Dn(value.getString());
-                            String groupName = LdapUtils.extractGroupName(groupDn);
-                            // A full group DN (cn=role,ou=groups,...) is always resolved. A bare
-                            // RDN (cn=role) is only produced by the roles lookup interceptor when
-                            // no template group DN was available (see LDAPRolesLookupInterceptor#addRoleAttribute),
-                            // so only accept it when that interceptor is active.
-                            if (groupName != null && (groupDn.size() > 1 || hasRolesLookupInterceptor)) {
-                                groups.add(groupName);
-                            }
-                        } catch (LdapInvalidDnException e) {
-                            // Skip memberOf values that are not valid DNs
-                        }
+                // The roles lookup interceptor looks up roles for each user entry the search returns
+                return new UserLookupResult(true, getAttributes(entry, attributeNames), getGroups(entry), hasRolesLookupInterceptor);
+            }
+        }
+        // No entry, no roles lookup
+        return UserLookupResult.notFound();
+    }
+
+    private static Map<String, String> getAttributes(Entry entry, String... attributeNames) throws LdapException {
+        final Map<String, String> attributes = new LinkedHashMap<>();
+        for (String attributeName : attributeNames) {
+            final Attribute attribute = entry.get(attributeName);
+            final String value = attribute != null && attribute.size() > 0 && attribute.isHumanReadable() ? attribute.getString() : null;
+            if (value != null) {
+                attributes.put(attributeName, value);
+            }
+        }
+        return attributes;
+    }
+
+    private List<String> getGroups(Entry entry) {
+        List<String> groups = new ArrayList<>();
+        Attribute memberOf = entry.get("memberOf");
+        if (memberOf != null) {
+            for (Value value : memberOf) {
+                try {
+                    Dn groupDn = new Dn(value.getString());
+                    String groupName = LdapUtils.extractGroupName(groupDn);
+                    // A full group DN (cn=role,ou=groups,...) is always resolved. A bare
+                    // RDN (cn=role) is only produced by the roles lookup interceptor when
+                    // no template group DN was available (see LDAPRolesLookupInterceptor#addRoleAttribute),
+                    // so only accept it when that interceptor is active.
+                    if (groupName != null && (groupDn.size() > 1 || hasRolesLookupInterceptor)) {
+                        groups.add(groupName);
                     }
+                } catch (LdapInvalidDnException e) {
+                    // Skip memberOf values that are not valid DNs
                 }
             }
         }
-        // The roles lookup interceptor looks up roles for each user entry the search returns: no entry, no lookup
-        return new UserGroupsLookupResult(groups, userFound && hasRolesLookupInterceptor);
+        return groups;
     }
 
     /**

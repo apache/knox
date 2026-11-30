@@ -166,4 +166,15 @@ public class KnoxLDAPService implements Service, GatewayConfigChangeListener {
     public UserGroupsLookupResult lookupUserGroups(String username) throws Exception {
         return ldapServerManager == null ? new UserGroupsLookupResult(List.of(), false) : ldapServerManager.lookupUserGroups(username);
     }
+
+    /**
+     * Get a user's entry from the configured backend: the requested attributes, the groups and whether
+     * the roles lookup interceptor ran the roles lookup for that user
+     * @param username The username
+     * @param attributeNames The attributes to return, if the user entry has them
+     * @return the user's attributes, groups and whether the roles lookup was applied
+     */
+    public UserLookupResult lookupUser(String username, String... attributeNames) throws Exception {
+        return ldapServerManager == null ? UserLookupResult.notFound() : ldapServerManager.lookupUser(username, attributeNames);
+    }
 }

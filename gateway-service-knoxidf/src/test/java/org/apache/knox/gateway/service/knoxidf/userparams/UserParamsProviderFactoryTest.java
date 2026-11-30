@@ -16,6 +16,10 @@
  */
 package org.apache.knox.gateway.service.knoxidf.userparams;
 
+import org.apache.knox.gateway.config.GatewayConfig;
+import org.apache.knox.gateway.services.GatewayServices;
+import org.apache.knox.gateway.services.ServiceType;
+import org.apache.knox.gateway.services.ldap.KnoxLDAPService;
 import org.easymock.EasyMock;
 import org.junit.Test;
 
@@ -23,11 +27,13 @@ import jakarta.servlet.ServletContext;
 
 import static org.junit.Assert.assertTrue;
 import static org.apache.knox.gateway.service.knoxidf.userparams.UserParamsProviderFactory.TOKEN_USER_PARAMS_ENABLED;
+import static org.apache.knox.gateway.service.knoxidf.userparams.UserParamsProviderFactory.USE_LDAP_SERVICE;
 
 /**
  * Verifies which {@link UserParamsProvider} {@link UserParamsProviderFactory} selects: the LDAP provider when
  * {@code user.params.provider.ldap.url} is set, unless {@code knoxidf.token.user.params.enabled} is {@code false},
- * which applies to the token endpoint only, not to /userinfo.
+ * which applies to the token endpoint only, not to /userinfo. With {@code user.params.provider.ldap.use.ldap.service}
+ * the Knox LDAP service provider is selected instead, as long as the Knox LDAP service is enabled.
  */
 public class UserParamsProviderFactoryTest {
 
@@ -79,10 +85,76 @@ public class UserParamsProviderFactoryTest {
     assertTrue(provider instanceof EmptyUserParamsProvider);
   }
 
+  @Test
+  public void testUseLdapServiceSelectsLdapServiceProvider() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext(null, null, "true", true));
+    assertTrue("No LDAP URL is needed with the Knox LDAP service.", provider instanceof KnoxLdapServiceUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceTakesPrecedenceOverLdapUrl() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext("ldap://localhost:33389", null, "true", true));
+    assertTrue(provider instanceof KnoxLdapServiceUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceIsCaseInsensitive() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext(null, null, "TRUE", true));
+    assertTrue(provider instanceof KnoxLdapServiceUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceFalseKeepsLdapUrlProvider() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext("ldap://localhost:33389", null, "false", true));
+    assertTrue(provider instanceof LdapUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceFallsBackToLdapUrlWhenLdapServiceDisabled() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext("ldap://localhost:33389", null, "true", false));
+    assertTrue(provider instanceof LdapUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceFallsBackToEmptyWhenLdapServiceDisabled() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext(null, null, "true", false));
+    assertTrue(provider instanceof EmptyUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceHonorsTokenSwitch() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext(null, "false", "true", true));
+    assertTrue("A disabled lookup must never contact LDAP.", provider instanceof EmptyUserParamsProvider);
+  }
+
+  @Test
+  public void testUseLdapServiceExplicitlyEnabledIgnoresTokenSwitch() {
+    final UserParamsProvider provider = UserParamsProviderFactory.getUserParamsProvider(servletContext(null, "false", "true", true), true);
+    assertTrue("/userinfo must keep using the Knox LDAP service.", provider instanceof KnoxLdapServiceUserParamsProvider);
+  }
+
   private static ServletContext servletContext(String ldapUrl, String userParamsEnabled) {
     final ServletContext context = EasyMock.createNiceMock(ServletContext.class);
     EasyMock.expect(context.getInitParameter(LdapUserParamsProvider.LDAP_URL)).andReturn(ldapUrl).anyTimes();
     EasyMock.expect(context.getInitParameter(TOKEN_USER_PARAMS_ENABLED)).andReturn(userParamsEnabled).anyTimes();
+    EasyMock.replay(context);
+    return context;
+  }
+
+  private static ServletContext servletContext(String ldapUrl, String userParamsEnabled, String useLdapService, boolean ldapEnabled) {
+    final GatewayConfig gatewayConfig = EasyMock.createNiceMock(GatewayConfig.class);
+    EasyMock.expect(gatewayConfig.isLDAPEnabled()).andReturn(ldapEnabled).anyTimes();
+    final KnoxLDAPService ldapService = EasyMock.createNiceMock(KnoxLDAPService.class);
+    final GatewayServices services = EasyMock.createNiceMock(GatewayServices.class);
+    EasyMock.expect(services.getService(ServiceType.LDAP_SERVICE)).andReturn(ldapService).anyTimes();
+    EasyMock.replay(gatewayConfig, ldapService, services);
+
+    final ServletContext context = EasyMock.createNiceMock(ServletContext.class);
+    EasyMock.expect(context.getInitParameter(LdapUserParamsProvider.LDAP_URL)).andReturn(ldapUrl).anyTimes();
+    EasyMock.expect(context.getInitParameter(TOKEN_USER_PARAMS_ENABLED)).andReturn(userParamsEnabled).anyTimes();
+    EasyMock.expect(context.getInitParameter(USE_LDAP_SERVICE)).andReturn(useLdapService).anyTimes();
+    EasyMock.expect(context.getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE)).andReturn(gatewayConfig).anyTimes();
+    EasyMock.expect(context.getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE)).andReturn(services).anyTimes();
     EasyMock.replay(context);
     return context;
   }

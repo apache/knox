@@ -32,4 +32,10 @@ public interface KnoxIDFMessages {
 
     @Message(level = MessageLevel.ERROR, text = "Invalid user params provider configuration: {0}")
     void invalidUserParamsProviderConfig(String reason);
+
+    @Message(level = MessageLevel.INFO, text = "Fetching user params through the Knox LDAP service")
+    void usingKnoxLdapServiceForUserParams();
+
+    @Message(level = MessageLevel.WARN, text = "{0} is set, but the Knox LDAP service is not enabled (gateway.ldap.enabled); falling back to the configured user params provider")
+    void knoxLdapServiceNotEnabledForUserParams(String useLdapServiceParam);
 }

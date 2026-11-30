@@ -765,6 +765,90 @@ public class KnoxLDAPServerManagerTest {
     }
 
     @Test
+    public void testLookupUserReturnsRequestedAttributesAndGroups() throws Exception {
+        serverManager.initialize(createNoInterceptorConfig());
+        serverManager.start();
+
+        addUserWithMemberOf("sam", "cn=analysts,ou=groups,dc=test,dc=com");
+        setRolesLookupInterceptorFlag(false);
+
+        UserLookupResult result = serverManager.lookupUser("sam", "cn", "sn", "givenName", "mail");
+
+        assertTrue(result.found());
+        // Only the requested attributes the entry has, keyed by the requested name
+        assertEquals(Map.of("cn", "sam", "sn", "sam", "givenName", "sam", "mail", "sam@test.com"), result.attributes());
+        assertEquals(List.of("analysts"), result.groups());
+        assertFalse(result.rolesLookupApplied());
+    }
+
+    @Test
+    public void testLookupUserDoesNotReturnUnrequestedAttributes() throws Exception {
+        serverManager.initialize(createNoInterceptorConfig());
+        serverManager.start();
+
+        addUserWithMemberOf("sam");
+
+        UserLookupResult result = serverManager.lookupUser("sam");
+
+        assertTrue(result.found());
+        assertTrue("No attribute (e.g. userPassword) should be returned unless requested", result.attributes().isEmpty());
+    }
+
+    @Test
+    public void testLookupUserSkipsBinaryAttributes() throws Exception {
+        serverManager.initialize(createNoInterceptorConfig());
+        serverManager.start();
+
+        addUserWithMemberOf("sam");
+
+        UserLookupResult result = serverManager.lookupUser("sam", "cn", "userPassword");
+
+        assertEquals(Map.of("cn", "sam"), result.attributes());
+    }
+
+    @Test
+    public void testLookupUserNotFound() throws Exception {
+        serverManager.initialize(createNoInterceptorConfig());
+        serverManager.start();
+        setRolesLookupInterceptorFlag(true);
+
+        UserLookupResult result = serverManager.lookupUser("not-in-ldap", "cn");
+
+        assertFalse(result.found());
+        assertTrue(result.attributes().isEmpty());
+        assertTrue(result.groups().isEmpty());
+        assertFalse(result.rolesLookupApplied());
+    }
+
+    @Test
+    public void testLookupUserRolesLookupApplied() throws Exception {
+        serverManager.initialize(createNoInterceptorConfig());
+        serverManager.start();
+
+        addUserWithMemberOf("sam", "cn=platform:admin-sam");
+        setRolesLookupInterceptorFlag(true);
+
+        UserLookupResult result = serverManager.lookupUser("sam", "cn");
+
+        assertEquals(List.of("platform:admin-sam"), result.groups());
+        assertTrue(result.rolesLookupApplied());
+    }
+
+    @Test
+    public void testLookupEscapesFilterSpecialCharacters() throws Exception {
+        serverManager.initialize(createNoInterceptorConfig());
+        serverManager.start();
+
+        addUserWithMemberOf("sam", "cn=analysts,ou=groups,dc=test,dc=com");
+
+        // Unescaped, these would match sam's entry (or any user entry)
+        for (String username : List.of("*", "s*", "sam)(uid=*", "*)(objectClass=*")) {
+            assertFalse(username, serverManager.lookupUser(username, "cn").found());
+            assertTrue(username, serverManager.lookupUserGroups(username).groups().isEmpty());
+        }
+    }
+
+    @Test
     public void testStartSetsMaxSizeAndTime() throws Exception {
         final int expectedMaxSize = 3158;
         final int expectedMaxTime = 245000;
@@ -1139,6 +1223,9 @@ public class KnoxLDAPServerManagerTest {
         entry.add("cn", uid);
         entry.add("sn", uid);
         entry.add("uid", uid);
+        entry.add("givenName", uid);
+        entry.add("mail", uid + "@test.com");
+        entry.add("userPassword", uid + "-password");
         for (String value : memberOf) {
             entry.add("memberOf", value);
         }

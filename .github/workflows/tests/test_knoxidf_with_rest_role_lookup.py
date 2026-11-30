@@ -21,29 +21,50 @@ replaces the user's memberOf with its roles. Every TestKnoxIDF test runs again; 
 code flows request the roles scope and check the access tokens' roles claim. The provider takes the
 roles from the memberOf role DNs, so the claim is only right if those DNs name roles under the
 embedded LDAP server's groups base.
+
+knoxidf-token-ldap-service reads the user through the Knox LDAP service instead, which takes the
+roles from the groups the roles-lookup interceptor resolves; every TestKnoxIDFLdapService test runs
+again with the same roles, including the check that both providers yield the same claims.
 """
 
 import unittest
 
-from test_knoxidf import TestKnoxIDF
+from test_knoxidf import SAM_USER_PARAMS, TestKnoxIDF
+from test_knoxidf_ldap_service import TestKnoxIDFLdapService
+
+GUEST_ROLES = ["platform:viewer"]
+SAM_ROLES = ["platform:analyst", "platform:scientist"]
 
 
 class TestKnoxIDFWithRestRoleLookup(TestKnoxIDF):
     """guest is in no group; its only role is assigned to its user id in roles.json."""
 
-    EXPECTED_ROLES = ["platform:viewer"]
+    EXPECTED_ROLES = GUEST_ROLES
 
 
 class TestKnoxIDFGroupRolesWithRestRoleLookup(TestKnoxIDF):
     """sam's roles are those of its groups."""
 
-    EXPECTED_ROLES = ["platform:analyst", "platform:scientist"]
+    EXPECTED_ROLES = SAM_ROLES
+    USERNAME = "sam"
+    PASSWORD = "sam-password"
+    EXPECTED_USER_PARAMS = SAM_USER_PARAMS
 
-    def setUp(self):
-        super().setUp()
-        self.username = "sam"
-        self.password = "sam-password"
-del TestKnoxIDF
+
+class TestKnoxIDFLdapServiceWithRestRoleLookup(TestKnoxIDFLdapService):
+    """guest's role, read through the Knox LDAP service."""
+
+    EXPECTED_ROLES = GUEST_ROLES
+
+
+class TestKnoxIDFLdapServiceGroupRolesWithRestRoleLookup(TestKnoxIDFLdapService):
+    """sam's group roles, read through the Knox LDAP service."""
+
+    EXPECTED_ROLES = SAM_ROLES
+    USERNAME = "sam"
+    PASSWORD = "sam-password"
+    EXPECTED_USER_PARAMS = SAM_USER_PARAMS
+del TestKnoxIDF, TestKnoxIDFLdapService
 
 
 if __name__ == "__main__":
