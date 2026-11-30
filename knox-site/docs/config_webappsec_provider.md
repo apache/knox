@@ -100,11 +100,21 @@ cors.allowGenericHttpRequests| {true\|false} defaults to true. If true, generic 
 cors.allowOrigin             | {"\*"\|origin-list} defaults to "\*". Whitespace-separated list of origins that the CORS filter must allow. Requests from origins not included here will be refused with an HTTP 403 "Forbidden" response. If set to \* (asterisk) any origin will be allowed.|"\*"
 cors.allowSubdomains         | {true\|false} defaults to false. If true, the CORS filter will allow requests from any origin which is a subdomain origin of the allowed origins. A subdomain is matched by comparing its scheme and suffix (host name / IP address and optional port number).|false
 cors.supportedMethods        | {method-list} defaults to GET, POST, HEAD, OPTIONS. List of the supported HTTP methods. These are advertised through the Access-Control-Allow-Methods header and must also be implemented by the actual CORS web service. Requests for methods not included here will be refused by the CORS filter with an HTTP 405 "Method not allowed" response.| GET, POST, HEAD, OPTIONS
-cors.supportedHeaders        | {"\*"\|header-list} defaults to \*. The names of the supported author request headers. These are advertised through the Access-Control-Allow-Headers header. If the configuration property value is set to \* (asterisk) any author request header will be allowed. The CORS Filter implements this by simply echoing the requested value back to the browser.|\*
+cors.supportedHeaders        | {"\*"\|header-list} defaults to \*. The names of the supported author request headers. These are advertised through the Access-Control-Allow-Headers header. If the configuration property value is set to \* (asterisk) any author request header will be allowed. The CORS Filter implements this by simply echoing the requested value back to the browser. A preflight request for a header not included here will be refused with an HTTP 403 "Forbidden" response.|\*
 cors.exposedHeaders          | {header-list} defaults to empty list. List of the response headers other than simple response headers that the browser should expose to the author of the cross-domain request through the XMLHttpRequest.getResponseHeader() method. The CORS filter supplies this information through the Access-Control-Expose-Headers header.| empty
 cors.supportsCredentials     | {true\|false} defaults to true. Indicates whether user credentials, such as cookies, HTTP authentication or client-side certificates, are supported. The CORS filter uses this value in constructing the Access-Control-Allow-Credentials header.|true
 cors.maxAge                  | {int} defaults to -1 (unspecified). Indicates how long the results of a preflight request can be cached by the web browser, in seconds. If -1 unspecified. This information is passed to the browser via the Access-Control-Max-Age header.| -1
 cors.tagRequests             | {true\|false} defaults to false (no tagging). Enables HTTP servlet request tagging to provide CORS information to downstream handlers (filters and/or servlets).| false
+
+Parameter names are case-insensitive. List values may be separated by commas, whitespace, or both.
+
+Knox answers a preflight request (an `OPTIONS` request with an `Origin` and an `Access-Control-Request-Method` header) itself. With the default provider order, where WebAppSec runs before authentication, the request does not reach the authentication provider or the backend service. A request whose `Origin` matches the gateway's own scheme, host, and port is not treated as a CORS request.
+
+When `cors.supportsCredentials` is true, `Access-Control-Allow-Origin` echoes the request's origin, even if `cors.allowOrigin` is `*`, because browsers reject a wildcard origin on credentialed requests. Only set `cors.allowOrigin` to `*` together with `cors.supportsCredentials=false`, or any web site can make authenticated requests through Knox on behalf of a logged-in user.
+
+An invalid value, such as an origin without a scheme or a non-numeric `cors.maxAge`, makes every request to the topology fail with HTTP 500, and `gateway.log` names the offending parameter.
+
+**Upgrade note:** before Knox 3.1.0, the CORS filter ignored every `cors.*` parameter except `cors.enabled` and always ran with the defaults: any origin was allowed with credentials. From 3.1.0 on, the parameters take effect as documented above. Review the CORS settings of existing topologies before upgrading, because origins, methods, and headers that the configuration does not allow are now refused.
 
 ##### X-Frame-Options
 

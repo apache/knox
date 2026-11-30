@@ -63,6 +63,8 @@ ADD .github/workflows/build/conf/topologies/knoxauthtokenlimit.xml /knox-runtime
 ADD .github/workflows/build/conf/topologies/knoxauthtokencollide.xml /knox-runtime/conf/topologies/knoxauthtokencollide.xml
 ADD .github/workflows/build/conf/topologies/pathacls-encoding.xml /knox-runtime/conf/topologies/pathacls-encoding.xml
 ADD .github/workflows/build/conf/topologies/pathacls-order.xml /knox-runtime/conf/topologies/pathacls-order.xml
+ADD .github/workflows/build/conf/topologies/cors.xml /knox-runtime/conf/topologies/cors.xml
+ADD .github/workflows/build/conf/topologies/cors-strict.xml /knox-runtime/conf/topologies/cors-strict.xml
 
 RUN chown -R gateway /knox-runtime/
 

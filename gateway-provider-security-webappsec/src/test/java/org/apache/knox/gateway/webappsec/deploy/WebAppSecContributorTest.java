@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 
 import jakarta.servlet.Filter;
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.apache.knox.gateway.deploy.DeploymentContext;
 import org.apache.knox.gateway.descriptor.FilterDescriptor;
@@ -40,6 +41,7 @@ import org.apache.knox.gateway.topology.Topology;
 import org.apache.knox.test.mock.MockFilterConfig;
 import org.apache.knox.test.mock.MockHttpServletRequest;
 import org.apache.knox.test.mock.MockHttpServletResponse;
+import org.apache.knox.gateway.webappsec.CORSFilterTest;
 import org.easymock.EasyMock;
 import org.junit.Assert;
 import org.junit.Test;
@@ -135,6 +137,53 @@ public class WebAppSecContributorTest {
     for (FilterParamDescriptor filterParamDescriptor : filterDescriptor.params()) {
       Assert.assertEquals(filterParamDescriptor.value(), providerParams.get(filterParamDescriptor.name()));
     }
+  }
+
+  /*
+   * Loads, instantiates and runs the contributed CORS filter the way GatewayFilter does,
+   * so a filter that does not implement jakarta.servlet.Filter fails the build.
+   */
+  @Test
+  public void testContributedCORSFilterServesRequests() throws Exception {
+    Map<String, String> providerParams = new HashMap<>();
+    providerParams.put("cors.enabled", "true");
+    providerParams.put("cors.allowOrigin", "https://app.example.com");
+    providerParams.put("cors.supportedMethods", "GET, POST");
+    providerParams.put("cors.maxAge", "600");
+    mockContributor(providerParams);
+
+    WebAppSecContributor webAppSecContributor = new WebAppSecContributor();
+    webAppSecContributor.initializeContribution(mockContext);
+    webAppSecContributor.contributeFilter(mockContext, mockProvider, mockService, resourceDescriptor, null);
+
+    FilterDescriptor filterDescriptor = resourceDescriptor.filters().get(0);
+    Map<String, String> filterParams = new HashMap<>();
+    for (FilterParamDescriptor filterParamDescriptor : filterDescriptor.params()) {
+      filterParams.put(filterParamDescriptor.name(), filterParamDescriptor.value());
+    }
+    Class<?> filterClass = Thread.currentThread().getContextClassLoader().loadClass(filterDescriptor.impl());
+    Filter filter = (Filter) filterClass.getDeclaredConstructor().newInstance();
+    filter.init(new CORSFilterTest.TestFilterConfig(filterParams));
+
+    CORSFilterTest.TestRequest request = new CORSFilterTest.TestRequest("GET");
+    CORSFilterTest.TestResponse response = new CORSFilterTest.TestResponse();
+    CORSFilterTest.TestFilterChain chain = new CORSFilterTest.TestFilterChain();
+    filter.doFilter(request, response, chain);
+    Assert.assertTrue("A request without Origin must reach the service", chain.called);
+
+    request = new CORSFilterTest.TestRequest("OPTIONS")
+        .header("Origin", "https://app.example.com")
+        .header("Access-Control-Request-Method", "POST");
+    response = new CORSFilterTest.TestResponse();
+    filter.doFilter(request, response, new CORSFilterTest.TestFilterChain());
+    Assert.assertEquals("https://app.example.com", response.getHeader("Access-Control-Allow-Origin"));
+    Assert.assertEquals("GET, POST", response.getHeader("Access-Control-Allow-Methods"));
+    Assert.assertEquals("600", response.getHeader("Access-Control-Max-Age"));
+
+    request = new CORSFilterTest.TestRequest("GET").header("Origin", "https://evil.example.org");
+    response = new CORSFilterTest.TestResponse();
+    filter.doFilter(request, response, new CORSFilterTest.TestFilterChain());
+    Assert.assertEquals(HttpServletResponse.SC_FORBIDDEN, response.getStatus());
   }
 
   @Test
