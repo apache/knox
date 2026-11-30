@@ -104,6 +104,10 @@ public class SubjectUtils {
     return subject.getPrincipals(TokenIdPrincipal.class);
   }
 
+  public static Set<TokenProvenancePrincipal> getTokenProvenancePrincipals(Subject subject) {
+    return subject.getPrincipals(TokenProvenancePrincipal.class);
+  }
+
   /**
    * Get the caller's auth token credentials from the subject's private credentials.
    *
@@ -138,6 +142,20 @@ public class SubjectUtils {
     }
     final Set<ActorChainPrincipal> principals = subject.getPrincipals(ActorChainPrincipal.class);
     return principals.isEmpty() ? null : principals.iterator().next();
+  }
+
+  /**
+   * Get the token provenance (origin issuer) stamped onto the subject at authentication time.
+   *
+   * @param subject the subject to interrogate
+   * @return the origin issuer, or null when the subject is null or carries no provenance
+   */
+  public static String getTokenProvenance(Subject subject) {
+    if (subject == null) {
+      return null;
+    }
+    final Set<TokenProvenancePrincipal> principals = subject.getPrincipals(TokenProvenancePrincipal.class);
+    return principals.isEmpty() ? null : principals.iterator().next().getName();
   }
 
   public static String renderActorChain(List<Map<String, Object>> actorChain) {

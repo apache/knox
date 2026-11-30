@@ -24,6 +24,7 @@ import java.security.PrivilegedAction;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -37,6 +38,7 @@ import jakarta.ws.rs.core.UriInfo;
 
 import org.apache.knox.gateway.security.ActorChainPrincipalImpl;
 import org.apache.knox.gateway.security.PrimaryPrincipal;
+import org.apache.knox.gateway.security.TokenProvenancePrincipal;
 import org.apache.knox.gateway.services.security.token.TokenMetadata;
 import org.apache.knox.gateway.services.security.token.TokenStateService;
 import org.easymock.EasyMock;
@@ -46,19 +48,28 @@ import org.junit.Test;
  * Verifies that the token endpoints under {@code /client} (getUserTokens, revoke, enable, disable and the
  * batch forms) refuse a caller whose token carries an RFC 8693 actor chain unless the deployment explicitly opts
  * out via {@code knoxidf.client.registration.delegated.callers.denied=false}. They authorize by the
- * effective principal, so otherwise a delegated token could act on the tokens of the user it acts for.
+ * effective principal, so otherwise a delegated token could act on the tokens of the user it acts for. They
+ * also refuse a caller whose knox_token_provenance is in
+ * {@code knoxidf.client.registration.denied.provenance.issuers}, the same check client registration applies.
  */
 public class RegistrationResourceDelegatedTokenAccessGuardTest {
 
   private static final String USER = "alice";
   private static final String TOKEN_ID = UUID.randomUUID().toString();
   private static final String TOKEN_IDS = "[\"" + TOKEN_ID + "\"]";
+  private static final String LOGIN_ISSUER = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
 
   /** Injects the flag, token state and servlet context without running the full JAX-RS/servlet lifecycle. */
   static final class TestableRegistrationResource extends RegistrationResource {
     TestableRegistrationResource(final boolean delegatedCallersDenied, final TokenStateService tokenStateService)
         throws Exception {
+      this(delegatedCallersDenied, tokenStateService, Collections.emptySet());
+    }
+
+    TestableRegistrationResource(final boolean delegatedCallersDenied, final TokenStateService tokenStateService,
+                                 final Set<String> deniedProvenanceIssuers) throws Exception {
       this.delegatedCallersDenied = delegatedCallersDenied;
+      this.deniedProvenanceIssuers = deniedProvenanceIssuers;
       this.tokenStateService = tokenStateService;
       // Read by the parent when it logs the outcome.
       final Field field = org.apache.knox.gateway.service.knoxtoken.TokenResource.class.getDeclaredField("context");
@@ -85,12 +96,28 @@ public class RegistrationResourceDelegatedTokenAccessGuardTest {
     return subject;
   }
 
+  private static Subject provenanceSubject(final String provenance) {
+    final Subject subject = userSubject();
+    subject.getPrincipals().add(new TokenProvenancePrincipal(provenance));
+    return subject;
+  }
+
   private static void assertDelegatedCallerDenied(final Function<RegistrationResource, Response> call) throws Exception {
+    assertDenied(delegatedSubject(), Collections.emptySet(), call);
+  }
+
+  private static void assertDeniedProvenanceCallerDenied(final Function<RegistrationResource, Response> call) throws Exception {
+    assertDenied(provenanceSubject(LOGIN_ISSUER), Collections.singleton(LOGIN_ISSUER), call);
+  }
+
+  private static void assertDenied(final Subject subject, final Set<String> deniedProvenanceIssuers,
+                                   final Function<RegistrationResource, Response> call) throws Exception {
     // Strict and without expectations: the parent must not be reached.
     final TokenStateService tokenStateService = EasyMock.createStrictMock(TokenStateService.class);
     EasyMock.replay(tokenStateService);
 
-    final Response response = callAs(delegatedSubject(), new TestableRegistrationResource(true, tokenStateService), call);
+    final Response response = callAs(subject,
+        new TestableRegistrationResource(true, tokenStateService, deniedProvenanceIssuers), call);
 
     assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
     assertTrue(String.valueOf(response.getEntity()).contains("access_denied"));
@@ -215,5 +242,55 @@ public class RegistrationResourceDelegatedTokenAccessGuardTest {
   @Test
   public void testNonDelegatedCallerDisablesOwnToken() throws Exception {
     assertDisablesOwnToken(userSubject(), true);
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotGetUserTokens() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.getUserTokens(ownTokensQuery()));
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotRevoke() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.revoke(TOKEN_ID));
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotRevokeTokens() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.revokeTokens(TOKEN_IDS));
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotEnable() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.enable(TOKEN_ID));
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotEnableTokens() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.enableTokens(TOKEN_IDS));
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotDisable() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.disable(TOKEN_ID));
+  }
+
+  @Test
+  public void testDeniedProvenanceCallerCannotDisableTokens() throws Exception {
+    assertDeniedProvenanceCallerDenied(resource -> resource.disableTokens(TOKEN_IDS));
+  }
+
+  @Test
+  public void testUnlistedProvenanceCallerRevokesOwnToken() throws Exception {
+    final TokenStateService tokenStateService = ownTokenState(true);
+    tokenStateService.revokeToken(TOKEN_ID);
+    EasyMock.expectLastCall().once();
+    EasyMock.replay(tokenStateService);
+
+    final Response response = callAs(provenanceSubject("https://knox/gateway/knox-other/knoxidf"),
+        new TestableRegistrationResource(true, tokenStateService, Collections.singleton(LOGIN_ISSUER)),
+        resource -> resource.revoke(TOKEN_ID));
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    EasyMock.verify(tokenStateService);
   }
 }

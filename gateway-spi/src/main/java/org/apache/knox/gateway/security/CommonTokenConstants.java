@@ -70,4 +70,22 @@ public interface CommonTokenConstants {
      */
     String TOKEN_EXCHANGE_REQUEST_ATTR = "knox.jwt.token.exchange.request";
 
+    /**
+     * Request attribute the RFC 8693 exchange path (JWTFederationFilter) sets to convey the origin
+     * issuer of the exchanged token's subject to the KNOXTOKEN service, which stamps it as the
+     * {@link #TOKEN_EXCHANGE_PROVENANCE_CLAIM} claim. Single-valued and sticky: carried forward from
+     * the subject_token whenever present, else its issuer when the topology enables stamping. A
+     * {@code String}; unset when neither applies.
+     */
+    String TOKEN_EXCHANGE_PROVENANCE_REQUEST_ATTR = "knox.token.exchange.provenance";
+
+    /**
+     * Claim under which an RFC 8693 exchange-minted token records its subject's origin issuer. A
+     * downstream sink -- notably KnoxIDF client registration -- reads it to tell a token derived from a
+     * login token apart from one natively issued to a service, even after a same-subject exchange
+     * normalized the output issuer/audience and dropped any act claim. A KNOXTOKEN mint outside an
+     * exchange carries forward the value of the authenticated caller's token, if any, but never stamps one.
+     */
+    String TOKEN_EXCHANGE_PROVENANCE_CLAIM = "knox_token_provenance";
+
 }

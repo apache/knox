@@ -87,6 +87,21 @@ provider parameter:
   is absent (including when the subject token carries no `aud` at all) the exchange is rejected with
   **HTTP 400 `invalid_target`** ("The requested audience is not authorized for this subject").
 
+### Recording a token's origin issuer
+
+A same-subject exchange normalizes the issued token's **issuer and audience** to the exchange
+topology's own values and adds no `act` claim, so its output is indistinguishable from a
+natively-issued service token. `token.exchange.provenance.claim.enabled=true` makes an exchange stamp
+the subject's **origin issuer** (its `iss`) into the minted token as the sticky, single-valued
+`knox_token_provenance` claim. A claim the subject token already carries is always carried forward
+verbatim, whatever this flag, so a second exchange cannot launder the origin away. A downstream sink
+(for example KnoxIDF client registration, via `knoxidf.client.registration.denied.provenance.issuers`)
+can then refuse a token whose provenance is a login issuer. The actor identity of a delegated
+exchange is carried by the `act` claim, not by provenance. Off by default; the topology parameter
+overrides the gateway-wide default `gateway.knox.token.exchange.provenance.claim.enabled` in
+`gateway-site.xml`. See
+[Dynamic client registration](security.md#refusing-laundered-login-tokens-by-provenance).
+
 ## Delegated exchange
 
 A delegated (on-behalf-of) exchange produces a token whose subject differs from the acting party.
@@ -232,6 +247,8 @@ model as the rest of KnoxIDF — see [Operations → Backend selection](operatio
 | `delegation.enforce.requested.audience.required` | token-exchange `JWTProvider` | `false` |
 | `delegation.enforce.requested.audience.max.one` | token-exchange `JWTProvider` | `false` |
 | `token.exchange.same.subject.requested.audience.enabled` | token-exchange `JWTProvider` | `false` |
+| `token.exchange.provenance.claim.enabled` | token-exchange `JWTProvider` | `false` |
+| `gateway.knox.token.exchange.provenance.claim.enabled` | `gateway-site.xml` | `false` |
 | `delegation.max.actor.chain.depth` | `KNOXTOKEN` service | `3` |
 | `knox.delegation.min.token.ttl.sec` | `KNOXIDF_ADMIN` topology (delegation-policies resource) | `60` |
 | `knox.delegation.max.token.ttl.sec` | `KNOXIDF_ADMIN` topology (delegation-policies resource) | `86400` |

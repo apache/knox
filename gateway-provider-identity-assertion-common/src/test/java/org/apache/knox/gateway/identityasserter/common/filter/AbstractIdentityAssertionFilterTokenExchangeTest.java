@@ -24,6 +24,7 @@ import org.apache.knox.gateway.security.ImpersonatedPrincipal;
 import org.apache.knox.gateway.security.PrimaryPrincipal;
 import org.apache.knox.gateway.security.SubjectUtils;
 import org.apache.knox.gateway.security.TokenExchangePrincipalImpl;
+import org.apache.knox.gateway.security.TokenProvenancePrincipal;
 import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.logging.log4j.ThreadContext;
 import org.easymock.EasyMock;
@@ -235,6 +236,27 @@ public class AbstractIdentityAssertionFilterTokenExchangeTest {
     Assert.assertFalse("ActorChainPrincipal should be preserved", actorChainPrincipals.isEmpty());
     Assert.assertEquals("getCurrentActor should be prior-actor", "prior-actor",
         actorChainPrincipals.iterator().next().getCurrentActor());
+  }
+
+  /**
+   * KNOX-3623: the sticky knox_token_provenance origin issuer is preserved in the new doAs
+   * Subject built by AIAF when impersonation is needed, so a downstream sink (for example KNOXIDF
+   * client registration) can still refuse a login token laundered through a same-subject exchange.
+   */
+  @Test
+  public void testTokenProvenancePrincipalPreservedInDoAsSubject() throws Exception {
+    Subject subject = buildSubject(
+        new PrimaryPrincipal("sa-actor"),
+        new TokenExchangePrincipalImpl("end-user", null, "sa-actor", null),
+        new TokenProvenancePrincipal("KNOXSSO"));
+
+    SubjectCapturingChain capturingChain = runFilterWithSubject(subject);
+
+    Set<TokenProvenancePrincipal> provenancePrincipals =
+        capturingChain.subject.getPrincipals(TokenProvenancePrincipal.class);
+    Assert.assertFalse("TokenProvenancePrincipal should be preserved", provenancePrincipals.isEmpty());
+    Assert.assertEquals("provenance should be the origin issuer", "KNOXSSO",
+        provenancePrincipals.iterator().next().getName());
   }
 
   // ---- Helpers ----

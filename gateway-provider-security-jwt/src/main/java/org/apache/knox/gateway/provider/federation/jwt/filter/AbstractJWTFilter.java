@@ -70,9 +70,11 @@ import org.apache.knox.gateway.i18n.messages.MessagesFactory;
 import org.apache.knox.gateway.provider.federation.jwt.JWTMessages;
 import org.apache.knox.gateway.security.ActorChainPrincipalImpl;
 import org.apache.knox.gateway.security.AuthTokenCredential;
+import org.apache.knox.gateway.security.CommonTokenConstants;
 import org.apache.knox.gateway.security.PrimaryPrincipal;
 import org.apache.knox.gateway.security.SubjectUtils;
 import org.apache.knox.gateway.security.TokenIdPrincipal;
+import org.apache.knox.gateway.security.TokenProvenancePrincipal;
 import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.knox.gateway.services.ServiceLifecycleException;
 import org.apache.knox.gateway.services.ServiceType;
@@ -549,6 +551,8 @@ public abstract class AbstractJWTFilter implements Filter {
     }
     // Extract actor chain from the JWT token if present (RFC 8693)
     List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
+    // Extract the token provenance (origin issuer) stamped by an RFC 8693 exchange, if present
+    final String provenance = token.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM);
     // The newly constructed Sets check whether this Subject has been set read-only
     // before permitting subsequent modifications. The newly created Sets also prevent
     // illegal modifications by ensuring that callers have sufficient permissions.
@@ -556,7 +560,7 @@ public abstract class AbstractJWTFilter implements Filter {
     // To modify the Principals Set, the caller must have AuthPermission("modifyPrincipals").
     // To modify the public credential Set, the caller must have AuthPermission("modifyPublicCredentials").
     // To modify the private credential Set, the caller must have AuthPermission("modifyPrivateCredentials").
-    return createSubjectFromTokenData(principal, claimvalue, null, actorChain, serializedToken);
+    return createSubjectFromTokenData(principal, claimvalue, null, actorChain, serializedToken, provenance);
   }
 
   public Subject createSubjectFromTokenIdentifier(final String tokenId) throws UnknownTokenException {
@@ -595,7 +599,7 @@ public abstract class AbstractJWTFilter implements Filter {
                                                final String expectedPrincipalClaimValue,
                                                final String tokenId,
                                                final List<Map<String, Object>> actorChain) {
-    return createSubjectFromTokenData(principal, expectedPrincipalClaimValue, tokenId, actorChain, null);
+    return createSubjectFromTokenData(principal, expectedPrincipalClaimValue, tokenId, actorChain, null, null);
   }
 
   /**
@@ -609,6 +613,8 @@ public abstract class AbstractJWTFilter implements Filter {
    *                                     credentials so that it can be forwarded downstream,
    *                                     or null when there is no JWT behind this identity
    *                                     (for example a passcode token)
+   * @param provenance                   the origin issuer stamped by an RFC 8693 exchange
+   *                                     ({@code knox_token_provenance}), or null when absent
    * @return a read-only Subject representing the authenticated caller
    */
   @SuppressWarnings("rawtypes")
@@ -616,7 +622,8 @@ public abstract class AbstractJWTFilter implements Filter {
                                                final String expectedPrincipalClaimValue,
                                                final String tokenId,
                                                final List<Map<String, Object>> actorChain,
-                                               final String serializedToken) {
+                                               final String serializedToken,
+                                               final String provenance) {
     String claimValue =
               (expectedPrincipalClaimValue != null) ? expectedPrincipalClaimValue.toLowerCase(Locale.ROOT) : null;
 
@@ -631,6 +638,11 @@ public abstract class AbstractJWTFilter implements Filter {
     // Add ActorChainPrincipal if an actor chain is present (RFC 8693 token exchange)
     if (actorChain != null && !actorChain.isEmpty()) {
       principals.add(new ActorChainPrincipalImpl(actorChain));
+    }
+
+    // Add TokenProvenancePrincipal when the token carries an exchange origin issuer (RFC 8693)
+    if (provenance != null && !provenance.isEmpty()) {
+      principals.add(new TokenProvenancePrincipal(provenance));
     }
 
     // The newly constructed Sets check whether this Subject has been set read-only

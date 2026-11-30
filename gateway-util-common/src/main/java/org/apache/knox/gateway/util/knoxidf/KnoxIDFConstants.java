@@ -96,6 +96,11 @@ public interface KnoxIDFConstants {
     // that user, nor list, revoke, enable or disable that user's tokens.
     String CLIENT_REGISTRATION_DELEGATED_CALLERS_DENIED = "knoxidf.client.registration.delegated.callers.denied";
 
+    // Comma-separated origin issuers that may not register a client: the endpoint refuses a caller whose
+    // token carries a knox_token_provenance claim (see CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM)
+    // in this list, blocking a laundered login token. Empty/undefined (default) => no provenance denied.
+    String CLIENT_REGISTRATION_DENIED_PROVENANCE_ISSUERS = "knoxidf.client.registration.denied.provenance.issuers";
+
     // Comma-separated hostnames that, in addition to the hard-coded loopback set (localhost/127.0.0.1/::1),
     // are permitted to use a plain-HTTP redirect_uri during dynamic client registration. Intended for
     // dev setups where the callback host is not literally loopback but is equally trusted (e.g.

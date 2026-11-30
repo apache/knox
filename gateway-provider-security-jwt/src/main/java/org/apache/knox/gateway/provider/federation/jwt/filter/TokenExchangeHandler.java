@@ -151,6 +151,18 @@ class TokenExchangeHandler {
         return;
       }
 
+      // KNOX-3623: the single-valued, sticky knox_token_provenance claim records the subject's origin
+      // issuer. A value already on the subject_token is always carried forward, whatever this topology's
+      // stamping flag, so a re-exchange elsewhere cannot launder it away; only stamping a new value from
+      // the subject_token's iss is gated by the flag (default off). Same rule for same-subject and delegation.
+      String provenanceIssuer = subjectToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM);
+      if (StringUtils.isBlank(provenanceIssuer) && filter.isTokenExchangeProvenanceClaimEnabled()) {
+        provenanceIssuer = subjectToken.getIssuer();
+      }
+      if (StringUtils.isNotBlank(provenanceIssuer)) {
+        request.setAttribute(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_REQUEST_ATTR, provenanceIssuer);
+      }
+
       // Parse the optional requested_subject parameter if DELEGATION_REQUESTED_SUBJECT_ENABLED
       // is true.
       final String requestedSubjectValue = parseRequestedSubject(bodyRequest);

@@ -19,6 +19,7 @@ package org.apache.knox.gateway.provider.federation.jwt.filter;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.knox.gateway.config.GatewayConfig;
 import org.apache.knox.gateway.i18n.messages.MessagesFactory;
 import org.apache.knox.gateway.provider.federation.jwt.JWTMessages;
 import org.apache.knox.gateway.security.PrimaryPrincipal;
@@ -141,6 +142,13 @@ public class JWTFederationFilter extends AbstractJWTFilter {
   // authorized by the delegation policy regardless of this flag).
   public static final String TOKEN_EXCHANGE_SAME_SUBJECT_REQUESTED_AUDIENCE_ENABLED = "token.exchange.same.subject.requested.audience.enabled";
 
+  // Topology provider param (default: the gateway-site gateway.knox.token.exchange.provenance.claim.enabled
+  // value, itself default false): when true, an RFC 8693 exchange of a subject_token that has no
+  // knox_token_provenance claim (CommonTokenConstants) stamps its iss as that claim, letting a downstream
+  // sink (e.g. KnoxIDF client registration) reject a laundered token. An existing claim is carried forward
+  // regardless of this flag; off only means no new claim is stamped.
+  public static final String TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED = "token.exchange.provenance.claim.enabled";
+
   // Topology provider param (default unset): comma-separated grant_type values the token endpoint
   // accepts; any other is rejected before its credentials are validated. When set, every request's
   // form body is parsed, so do not set it on a topology that proxies form posts.
@@ -190,6 +198,7 @@ public class JWTFederationFilter extends AbstractJWTFilter {
   private boolean delegationEnforceRequestedAudienceRequired;
   private boolean delegationEnforceRequestedAudienceMaxOne;
   private boolean tokenExchangeSameSubjectRequestedAudienceEnabled;
+  private boolean tokenExchangeProvenanceClaimEnabled;
   private AllowedGrantTypes allowedGrantTypes = AllowedGrantTypes.ALL;
   private boolean allowClientSecretAsAccessToken;
 
@@ -267,6 +276,8 @@ public class JWTFederationFilter extends AbstractJWTFilter {
     delegationEnforceRequestedAudienceRequired = Boolean.parseBoolean(filterConfig.getInitParameter(DELEGATION_ENFORCE_REQUESTED_AUDIENCE_REQUIRED));
     delegationEnforceRequestedAudienceMaxOne = Boolean.parseBoolean(filterConfig.getInitParameter(DELEGATION_ENFORCE_REQUESTED_AUDIENCE_MAX_ONE));
     tokenExchangeSameSubjectRequestedAudienceEnabled = Boolean.parseBoolean(filterConfig.getInitParameter(TOKEN_EXCHANGE_SAME_SUBJECT_REQUESTED_AUDIENCE_ENABLED));
+
+    tokenExchangeProvenanceClaimEnabled = resolveTokenExchangeProvenanceClaimEnabled(filterConfig);
 
     allowedGrantTypes = AllowedGrantTypes.parse(filterConfig.getInitParameter(ALLOWED_GRANT_TYPES));
     allowClientSecretAsAccessToken = Boolean.parseBoolean(filterConfig.getInitParameter(ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN));
@@ -973,6 +984,22 @@ public class JWTFederationFilter extends AbstractJWTFilter {
 
   boolean isTokenExchangeSameSubjectRequestedAudienceEnabled() {
     return tokenExchangeSameSubjectRequestedAudienceEnabled;
+  }
+
+  // The topology param wins when set; otherwise fall back to the gateway-level default.
+  private static boolean resolveTokenExchangeProvenanceClaimEnabled(final FilterConfig filterConfig) {
+    final String topologyValue = filterConfig.getInitParameter(TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED);
+    if (StringUtils.isNotBlank(topologyValue)) {
+      return Boolean.parseBoolean(topologyValue);
+    }
+    final ServletContext context = filterConfig.getServletContext();
+    final GatewayConfig config = context == null ? null : (GatewayConfig) context.getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE);
+    return config != null && config.isTokenExchangeProvenanceClaimEnabled();
+  }
+
+  /** Whether an exchange stamps a not-yet-provenanced subject's iss as the knox_token_provenance claim (default false). */
+  boolean isTokenExchangeProvenanceClaimEnabled() {
+    return tokenExchangeProvenanceClaimEnabled;
   }
 
   PolicyDecision evaluateDelegationPolicy(PolicyCheckRequest request) {
