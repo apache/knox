@@ -49,13 +49,21 @@ public class PathAclsAuthzCanonicalPathTest {
       "%61dmin/op",
       "%61%64%6d%69%6e/op",
       "admin;x=1/op",
+      "admin%3Bx=1/op",
+      "admin%3b/op",
+      "admin%3B/op",
       "./admin/op",
       "public/../admin/op",
       "public/%2e%2e/admin/op",
       "public/%2E%2E/admin/op",
       "public%2F..%2Fadmin/op",
       "public/..;x/admin/op",
+      "public/..%3Bx/admin/op",
       "public%5C..%5Cadmin/op",
+      "public;x%2F..%2Fadmin/op",
+      "public;x%5C..%5Cadmin/op",
+      "admin%3Bx%2F..%2Fpublic/op",
+      "admin%3Bx%5C..%5Cpublic/op",
       "/admin/op"
   };
 
@@ -104,13 +112,36 @@ public class PathAclsAuthzCanonicalPathTest {
   }
 
   @Test
+  public void testAllowRuleAloneDoesNotCoverTraversalOutOfIt() throws Exception {
+    final Map<String, String> rules = new LinkedHashMap<>();
+    rules.put(BROAD_RULE, "*://*:*/**/public/**;*;*;*");
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op", "guest"));
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/a/../op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/%2e%2e/admin/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/..%2Fadmin/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/a/../../admin/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public%2F..%2Fadmin/op", "guest"));
+  }
+
+  @Test
   public void testNonCanonicalizablePathsAreDenied() throws Exception {
     final Map<String, String> rules = new LinkedHashMap<>();
     rules.put(BROAD_RULE, "*://*:*/**;*;*;*");
     assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "%zzdmin/op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "admin%2", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public%3Bx/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public;x%2F../op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, "https://localhost:8443/gateway/../../../admin/op", "guest"));
+  }
+
+  @Test
+  public void testAmbiguousCharactersInQueryStringAreAllowed() throws Exception {
+    final Map<String, String> rules = new LinkedHashMap<>();
+    rules.put(BROAD_RULE, "*://*:*/**;*;*;*");
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?q=a%3Bb", "guest"));
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?q=a;x%2F..%2Fb%5Cc", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public%3Bx/op?q=a", "guest"));
   }
 
   @Test
@@ -121,6 +152,8 @@ public class PathAclsAuthzCanonicalPathTest {
     assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, collision, "delegation-admin"));
     assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers/%2e%2e/delegation-policies", "issuer-admin"));
     assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers%2F..%2Fdelegation-policies/p1", "issuer-admin"));
+    assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers;x%2F..%2Fdelegation-policies/p1", "delegation-admin"));
+    assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers;x%2F..%2Fdelegation-policies/p1", "issuer-admin"));
   }
 
   @Test
@@ -187,7 +220,11 @@ public class PathAclsAuthzCanonicalPathTest {
     EasyMock.replay(config);
 
     final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
-    EasyMock.expect(request.getRequestURL()).andAnswer(() -> new StringBuffer(url)).anyTimes();
+    final int queryStart = url.indexOf('?');
+    final String requestUrl = queryStart < 0 ? url : url.substring(0, queryStart);
+    final String queryString = queryStart < 0 ? null : url.substring(queryStart + 1);
+    EasyMock.expect(request.getRequestURL()).andAnswer(() -> new StringBuffer(requestUrl)).anyTimes();
+    EasyMock.expect(request.getQueryString()).andReturn(queryString).anyTimes();
     EasyMock.expect(request.getRemoteAddr()).andReturn("127.0.0.1").anyTimes();
     EasyMock.replay(request);
 

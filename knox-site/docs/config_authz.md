@@ -394,10 +394,24 @@ Once a service has at least one rule:
 * To grant several users or groups on the same path, list them comma-separated in one rule. Two rules on the
   same path with different users deny both.
 * Each rule is matched against the request URL as received and against its canonical form. The canonical form
-  percent-decodes the path once, drops `;` matrix parameters, treats encoded `/` and `\` as separators and resolves
-  `.` and `..` segments.
-* A request whose path cannot be canonicalized is denied: an invalid `%` escape, invalid UTF-8, a `.` or `..`
-  segment carrying an encoded `;`, or `..` segments that climb above the root.
+  drops `;` matrix parameters, percent-decodes the path once, treats encoded `/` and `\` as separators, collapses
+  empty segments and resolves `.` and `..` segments. Only a match on the canonical form makes a request covered by
+  a rule. A rule that matches only the URL as received is still enforced, so it can deny the request but never
+  make it reachable.
+* A request is denied if its path cannot be canonicalized: an invalid `%` escape, invalid UTF-8, an encoded `;`
+  (`%3B`) anywhere in the path, a `;` parameter containing `%2F`, `%5C` or `\`, or `..` segments that climb above
+  the root. Backends disagree on how to parse these, so Knox cannot tell which path they would serve.
+* The canonical form decodes the path only once. If the path is decoded a second time on its way to or inside
+  the backend, a double-encoded character becomes a real one after the check. For example `%252F` (or
+  `%25%32%46`) is matched as an encoded `%2F` inside a segment, and `%252E%252E` as an encoded `%2E%2E` segment,
+  but they can reach the backend as `/` and `..`. For services behind which the path may be decoded twice, path
+  ACLs cannot reliably keep a user out of one sub-path while letting them into another:
+
+    * Do not combine a catch-all rule like `**;*;*;*` with narrower restrictive rules.
+    * Grant access to the whole service only to users who may reach every path of it.
+    * Grant other users exact paths only, without wildcards. A rule ending in `/**` also matches a double-encoded
+      `..` below it, and `*` or `**` inside a segment also matches a double-encoded `/` in it, so either can lead
+      anywhere in the service.
 
 Path patterns use the same syntax as rewrite rules:
 

@@ -22,12 +22,15 @@ import java.net.URISyntaxException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class PathAclCanonicalizer {
   private static final String SCHEME_SEPARATOR = "://";
   private static final char REPLACEMENT_CHARACTER = '\uFFFD';
-  private static final Pattern DOT_SEGMENT_WITH_PARAMETER = Pattern.compile("(^|/)\\.{1,2};");
+  private static final Pattern PARAMETER = Pattern.compile(";[^/]*");
+  private static final Pattern ENCODED_SEMICOLON = Pattern.compile("%3[Bb]");
+  private static final Pattern AMBIGUOUS_PARAMETER_CHAR = Pattern.compile("%2[Ff]|%5[Cc]|\\\\");
 
   private PathAclCanonicalizer() {
   }
@@ -36,24 +39,50 @@ final class PathAclCanonicalizer {
     if (url == null) {
       return null;
     }
-    final int schemeEnd = url.indexOf(SCHEME_SEPARATOR);
-    final int pathStart = schemeEnd < 0 ? 0 : url.indexOf('/', schemeEnd + SCHEME_SEPARATOR.length());
-    if (pathStart < 0) {
+    final String path = rawPath(url);
+    if (path == null) {
       return url;
     }
+    if (isAmbiguous(path)) {
+      return null;
+    }
     try {
-      final String path = url.substring(pathStart).replaceAll(";[^/]*", "").replace("+", "%2B");
-      final String decoded = URLDecoder.decode(path, StandardCharsets.UTF_8).replace('\\', '/');
-      if (decoded.indexOf(REPLACEMENT_CHARACTER) >= 0 || DOT_SEGMENT_WITH_PARAMETER.matcher(decoded).find()) {
+      final String stripped = PARAMETER.matcher(path).replaceAll("").replace("+", "%2B");
+      final String decoded = URLDecoder.decode(stripped, StandardCharsets.UTF_8).replace('\\', '/');
+      if (decoded.indexOf(REPLACEMENT_CHARACTER) >= 0) {
         return null;
       }
       final String normalized = new URI(null, null, decoded, null).normalize().getRawPath();
       if (Arrays.asList(normalized.split("/")).contains("..")) {
         return null;
       }
-      return url.substring(0, pathStart) + normalized;
+      return url.substring(0, url.length() - path.length()) + normalized;
     } catch (IllegalArgumentException | URISyntaxException e) {
       return null;
     }
+  }
+
+  static boolean hasEncodedSemicolon(final String url) {
+    final String path = url == null ? null : rawPath(url);
+    return path != null && ENCODED_SEMICOLON.matcher(path).find();
+  }
+
+  private static String rawPath(final String url) {
+    final int schemeEnd = url.indexOf(SCHEME_SEPARATOR);
+    final int pathStart = schemeEnd < 0 ? 0 : url.indexOf('/', schemeEnd + SCHEME_SEPARATOR.length());
+    return pathStart < 0 ? null : url.substring(pathStart);
+  }
+
+  private static boolean isAmbiguous(final String path) {
+    if (ENCODED_SEMICOLON.matcher(path).find()) {
+      return true;
+    }
+    final Matcher parameters = PARAMETER.matcher(path);
+    while (parameters.find()) {
+      if (AMBIGUOUS_PARAMETER_CHAR.matcher(parameters.group()).find()) {
+        return true;
+      }
+    }
+    return false;
   }
 }

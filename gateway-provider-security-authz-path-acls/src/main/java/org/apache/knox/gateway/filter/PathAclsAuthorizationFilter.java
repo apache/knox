@@ -166,7 +166,11 @@ public class PathAclsAuthorizationFilter implements Filter {
       final String requestURL = httpRequest.getRequestURL().toString();
       final String canonicalURL = PathAclCanonicalizer.canonicalize(requestURL);
       if (canonicalURL == null) {
-        log.nonCanonicalRequestPath(requestURL);
+        if (PathAclCanonicalizer.hasEncodedSemicolon(requestURL)) {
+          log.encodedSemicolonInRequestPath(requestURL);
+        } else {
+          log.nonCanonicalRequestPath(requestURL);
+        }
         return false;
       }
 
@@ -178,8 +182,9 @@ public class PathAclsAuthorizationFilter implements Filter {
 
       boolean anyRuleMatched = false;
       for (final Map.Entry<Matcher, AclParser> e : rulesMap.entrySet()) {
-        if (e.getKey().match(rawUrlTemplate) != null || e.getKey().match(canonicalUrlTemplate) != null) {
-          anyRuleMatched = true;
+        final boolean canonicalMatch = e.getKey().match(canonicalUrlTemplate) != null;
+        if (canonicalMatch || e.getKey().match(rawUrlTemplate) != null) {
+          anyRuleMatched |= canonicalMatch;
           if (!checkACLs(e.getValue(), request)) {
             return false;
           }
