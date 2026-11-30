@@ -45,7 +45,8 @@ public class SecurityHeaderFilter implements Filter {
     Enumeration<String> initParamNames = filterConfig.getInitParameterNames();
     while (initParamNames.hasMoreElements()) {
       String headerName = initParamNames.nextElement();
-      if (!WebAppSecContributor.ENABLED.equals(headerName)) {
+      if (!WebAppSecContributor.ENABLED.equals(headerName)
+          && !WebAppSecContributor.LEGACY_SECURITY_HEADER_ENABLED_PARAM.equals(headerName)) {
         String headerValue = filterConfig.getInitParameter(headerName);
         securityHeaders.put(headerName, headerValue);
       }
