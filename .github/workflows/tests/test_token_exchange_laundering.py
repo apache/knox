@@ -51,15 +51,14 @@ Topologies exercised (all default-off in production; enabled only on these CI to
                                                  /client token-management endpoints.
 """
 
-import json
 import unittest
-import uuid
 
 from requests.auth import HTTPBasicAuth
 
-from common_utils import (
-    gateway_base_url, get_token_claim, knox_delete, knox_get, knox_post, knox_put)
-from delegated_audit_helpers import audit_records_for
+from client_endpoint_helpers import (
+    assert_client_refusal_audited, call_client, client_token_calls, register_client,
+    register_client_ok)
+from common_utils import gateway_base_url, get_token_claim, knox_get
 from delegation_helpers import ISSUED_TOKEN_TYPE_JWT, assert_oauth_error, token_exchange
 
 # The demo LDAP 'guest' user; knoxidf-ldap authenticates it via Basic to mint a subject token.
@@ -74,8 +73,10 @@ LOGIN_ISSUER = "KNOXSSO"
 # CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM.
 PROVENANCE_CLAIM = "knox_token_provenance"
 
-CLIENT_REDIRECT_URI = "https://app.example.com/cb"
-CLIENT_METHODS = {"GET": knox_get, "PUT": knox_put, "DELETE": knox_delete}
+# The topology that denies the KNOXSSO provenance, and the provenance-stamping topology itself
+# (no denied list) as the allowed-control.
+DENIED_TOPOLOGY = "knoxidf-provenance-denied"
+ALLOWED_TOPOLOGY = "knoxidf-token-provenance"
 
 
 class TestTokenExchangeLaundering(unittest.TestCase):
@@ -88,14 +89,6 @@ class TestTokenExchangeLaundering(unittest.TestCase):
         # Provenance-stamping exchange.
         self.provenance_exchange_url = (
             base_url + "gateway/knoxidf-token-provenance/knoxidf/api/v1/token"
-        )
-        # /client on the topology that denies the KNOXSSO provenance (its URI path is kept to
-        # match audit records), and /client/register on the provenance-stamping topology itself
-        # (no denied list) as the allowed-control.
-        self.denied_client_path = "/gateway/knoxidf-provenance-denied/knoxidf/api/v1/client/"
-        self.denied_register_url = base_url + self.denied_client_path.lstrip("/") + "register"
-        self.allowed_register_url = (
-            base_url + "gateway/knoxidf-token-provenance/knoxidf/api/v1/client/register"
         )
         self.guest_auth = HTTPBasicAuth(GUEST_USER, GUEST_PASSWORD)
 
@@ -123,55 +116,6 @@ class TestTokenExchangeLaundering(unittest.TestCase):
         self.assertEqual(body.get("issued_token_type"), ISSUED_TOKEN_TYPE_JWT, response.text)
         self.assertEqual(get_token_claim(exchanged, "sub"), GUEST_USER, response.text)
         return exchanged
-
-    def _register(self, url, token):
-        """POST a client registration as ``token``, returning the raw response."""
-        return knox_post(url, headers={"Authorization": f"Bearer {token}"},
-                         data={"redirect_uris": CLIENT_REDIRECT_URI})
-
-    def _register_ok(self, url, token):
-        """Register a client at ``url`` as ``token``; assert 200 and return its client_id."""
-        response = self._register(url, token)
-        self.assertEqual(response.status_code, 200, response.text)
-        client_id = response.json().get("client_id")
-        self.assertTrue(client_id, "registration did not return a client_id")
-        return client_id
-
-    @staticmethod
-    def _client_token_calls(client_id, other_client_id):
-        """(verb, audit event, method, path, body) of each /client token endpoint, in safe order."""
-        batch = json.dumps([other_client_id])
-        return [
-            ("list", "client_token_listing", "GET", f"getUserTokens?userName={GUEST_USER}", None),
-            ("disable", "client_disablement", "PUT", "disable", client_id),
-            ("enable", "client_enablement", "PUT", "enable", client_id),
-            ("disable", "client_disablement", "PUT", "disableTokens", batch),
-            ("enable", "client_enablement", "PUT", "enableTokens", batch),
-            ("revoke", "client_revocation", "DELETE", "revoke", client_id),
-            ("revoke", "client_revocation", "DELETE", "revokeTokens", batch),
-        ]
-
-    def _call_denied_client(self, token, method, path, body):
-        """Call a /client token endpoint on the denying topology; returns response and URI."""
-        separator = "&" if "?" in path else "?"
-        uri = f"{self.denied_client_path}{path}{separator}audit_marker={uuid.uuid4()}"
-        headers = {"Authorization": f"Bearer {token}"}
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-        response = CLIENT_METHODS[method](
-            gateway_base_url() + uri.lstrip("/"), headers=headers, data=body)
-        return response, uri
-
-    def _assert_refusal_audited(self, uri, event):
-        """Assert the request to ``uri`` left one provenance authorization failure."""
-        records = [record for record in audit_records_for(self, uri)
-                   if record.fields.get("event") == event]
-        self.assertEqual(len(records), 1, f"expected one {event} record: {records}")
-        record = records[0]
-        self.assertEqual(record.action, "authorization", record.line)
-        self.assertEqual(record.outcome, "failure", record.line)
-        self.assertEqual(record.user, GUEST_USER, record.line)
-        self.assertEqual(record.fields.get("reason"), "provenance_denied", record.line)
 
     # ---- Mint side ----
 
@@ -237,7 +181,7 @@ class TestTokenExchangeLaundering(unittest.TestCase):
         self.assertEqual(get_token_claim(laundered, PROVENANCE_CLAIM), LOGIN_ISSUER,
                          "precondition: the laundered token must carry the denied provenance")
 
-        response = self._register(self.denied_register_url, laundered)
+        response = register_client(DENIED_TOPOLOGY, laundered)
         assert_oauth_error(self, response, 403, "access_denied",
                            "A token whose origin issuer is denied cannot register a client.")
 
@@ -248,7 +192,7 @@ class TestTokenExchangeLaundering(unittest.TestCase):
         """
         laundered = self._exchanged_token(self.provenance_exchange_url, self._mint_subject_token())
 
-        self._register_ok(self.allowed_register_url, laundered)
+        register_client_ok(self, ALLOWED_TOPOLOGY, laundered)
 
     def test_token_without_provenance_registers_at_denied_topology(self):
         """Control: the denied list bites only tokens carrying the denied provenance.
@@ -260,7 +204,7 @@ class TestTokenExchangeLaundering(unittest.TestCase):
         self.assertIsNone(get_token_claim(plain_token, PROVENANCE_CLAIM),
                           "precondition: a plain minted token must carry no provenance claim")
 
-        self._register_ok(self.denied_register_url, plain_token)
+        register_client_ok(self, DENIED_TOPOLOGY, plain_token)
 
 
     def test_laundered_token_refused_at_client_token_endpoints(self):
@@ -273,20 +217,21 @@ class TestTokenExchangeLaundering(unittest.TestCase):
                          "precondition: the laundered token must carry the denied provenance")
         # The plain guest token registers the clients the laundered token then tries to act on.
         plain_token = self._mint_subject_token()
-        client_id = self._register_ok(self.denied_register_url, plain_token)
-        other_client_id = self._register_ok(self.denied_register_url, plain_token)
+        client_id = register_client_ok(self, DENIED_TOPOLOGY, plain_token)
+        other_client_id = register_client_ok(self, DENIED_TOPOLOGY, plain_token)
 
-        calls = self._client_token_calls(client_id, other_client_id)
+        calls = client_token_calls(GUEST_USER, client_id, other_client_id)
         for verb, event, method, path, body in calls:
             with self.subTest(path=path):
-                response, uri = self._call_denied_client(laundered, method, path, body)
+                response, uri = call_client(DENIED_TOPOLOGY, laundered, method, path, body)
                 assert_oauth_error(self, response, 403, "access_denied",
                                    f"A token whose origin issuer is denied cannot {verb} tokens.")
-                self._assert_refusal_audited(uri, event)
+                assert_client_refusal_audited(self, uri, event, GUEST_USER,
+                                              "provenance_denied")
 
         for _, _, method, path, body in calls:
             with self.subTest(path=path, caller="plain"):
-                response, _ = self._call_denied_client(plain_token, method, path, body)
+                response, _ = call_client(DENIED_TOPOLOGY, plain_token, method, path, body)
                 self.assertEqual(response.status_code, 200, response.text)
 
 
