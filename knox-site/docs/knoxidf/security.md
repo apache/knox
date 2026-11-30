@@ -37,8 +37,17 @@ verify the OAuth `client_secret`). The check is chosen by what was stored at aut
 - **Client-secret path** — if no `code_challenge` was stored, the client must present a valid
   `client_secret`.
 
-The two paths are mutually exclusive, and there is no path where neither applies. The
-`refresh_token` grant always requires a `client_secret` (there is no PKCE bypass for refresh).
+The two paths are mutually exclusive, and there is no path where neither applies.
+
+The `refresh_token` grant requires a `client_secret`, unless the token chain was started by a
+public client: one that redeemed its authorization code with PKCE and no `client_secret`. Knox
+records how the client authenticated on each refresh token it issues and carries it forward on
+rotation, so a public client keeps refreshing without a secret. The record is server-side and is
+never taken from the request, so a refresh token of a confidential client (including one that sent
+its `client_secret` alongside PKCE) cannot be redeemed without the secret. A refresh token issued
+before Knox recorded the method requires the secret. A `client_secret` that is presented is always
+verified. Every refresh token is single-use: a refresh consumes the presented token and issues a
+new one.
 
 Client-secret verification is **constant-time**. The secret on the wire encodes the token id and
 a passcode; Knox recomputes an HMAC (keyed by the `knox.token.hash.key` alias, over the token id,

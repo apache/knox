@@ -227,14 +227,16 @@ client proves possession via PKCE `code_verifier`, a confidential client via `cl
 ### Refresh Token grant
 
 Rotates a refresh token: atomically consumes the presented token and issues a new
-access-token / refresh-token pair. Requires `client_secret`.
+access-token / refresh-token pair. Requires `client_secret`, unless the client started the token
+chain as a public client (PKCE and no `client_secret` when redeeming the code). See
+[Security](security.md#token-endpoint-client-authentication).
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `grant_type` | Yes | `refresh_token`. |
 | `refresh_token` | Yes | A previously issued refresh token. |
 | `client_id` | Yes | Must match the client bound to the refresh token. |
-| `client_secret` | Yes | Client secret. |
+| `client_secret` | Conditional | Required unless the code was redeemed with PKCE and no `client_secret`. Verified whenever present. |
 
 **Success (`200`):**
 

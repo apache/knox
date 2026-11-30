@@ -17,13 +17,16 @@
 package org.apache.knox.gateway.service.knoxidf;
 
 import static org.apache.knox.gateway.security.CommonTokenConstants.CLIENT_SECRET;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_AUTH_METHOD;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_ID;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.REFRESH_TOKEN;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.TOKEN_ENDPOINT_AUTH_NONE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -130,5 +133,41 @@ public class TokenResourceRefreshTokenRotationTest {
     assertEquals("A losing redemption must not mint any token.", 0, issuedCount.get());
     // Proves rotation now goes through the atomic consume path rather than revokeToken.
     EasyMock.verify(tokenStateService);
+  }
+
+  @Test
+  public void testRotationCarriesPublicClientAuthMethodForward() throws Exception {
+    final TokenMetadata publicRefreshTokenMetadata = EasyMock.createNiceMock(TokenMetadata.class);
+    EasyMock.expect(publicRefreshTokenMetadata.getType()).andReturn(TokenMetadataType.REFRESH_TOKEN.name()).anyTimes();
+    EasyMock.expect(publicRefreshTokenMetadata.isEnabled()).andReturn(true).anyTimes();
+    EasyMock.expect(publicRefreshTokenMetadata.getMetadata(CLIENT_ID)).andReturn(CLIENT).anyTimes();
+    EasyMock.expect(publicRefreshTokenMetadata.getMetadata(CLIENT_AUTH_METHOD)).andReturn(TOKEN_ENDPOINT_AUTH_NONE).anyTimes();
+    EasyMock.expect(publicRefreshTokenMetadata.getUserName()).andReturn(USER_NAME).anyTimes();
+    EasyMock.replay(publicRefreshTokenMetadata);
+
+    final TokenStateService tss = EasyMock.createNiceMock(TokenStateService.class);
+    EasyMock.expect(tss.getTokenMetadata(REFRESH_TOKEN_ID)).andReturn(publicRefreshTokenMetadata).anyTimes();
+    EasyMock.expect(tss.getTokenExpiration(REFRESH_TOKEN_ID))
+        .andReturn(System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(30)).anyTimes();
+    EasyMock.expect(tss.consumeToken(REFRESH_TOKEN_ID)).andReturn(true).once();
+    EasyMock.replay(tss);
+
+    final HttpServletRequest req = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(req.getParameter(REFRESH_TOKEN)).andReturn(REFRESH_TOKEN_ID).anyTimes();
+    EasyMock.expect(req.getParameter(CLIENT_ID)).andReturn(CLIENT).anyTimes();
+    req.setAttribute(TokenResource.CLIENT_AUTH_METHOD_ATTR, TOKEN_ENDPOINT_AUTH_NONE);
+    EasyMock.expectLastCall().once();
+    EasyMock.replay(req);
+
+    final TestableTokenResource publicResource = new TestableTokenResource();
+    publicResource.inject(tss, null, req);
+    publicResource.userParamsProvider = (subjectName, scope) -> new HashMap<>();
+
+    final Response response = publicResource.handleRefreshToken();
+
+    assertEquals("A public chain must refresh without client_secret.",
+        Response.Status.OK.getStatusCode(), response.getStatus());
+    assertEquals(1, issuedCount.get());
+    EasyMock.verify(tss, req);
   }
 }
