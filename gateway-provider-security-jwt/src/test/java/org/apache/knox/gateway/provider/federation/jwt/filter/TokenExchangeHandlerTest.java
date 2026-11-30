@@ -72,6 +72,7 @@ public class TokenExchangeHandlerTest {
   private FilterChain chain;
   private Capture<Object> requestedAudiencesAttr;
   private Capture<Object> requestedTtlAttr;
+  private Capture<Object> provenanceAttr;
   private static final Auditor ORIGINAL_AUDITOR = TokenExchangeAuditing.auditor;
   private Auditor auditor;
 
@@ -420,6 +421,152 @@ public class TokenExchangeHandlerTest {
     assertTrue(auditMessage.getValue().contains("event_type=token_exchange_denied"));
     assertTrue(auditMessage.getValue().contains("deny_reason=requested_audience_not_authorized"));
     assertTrue(auditMessage.getValue().contains("subject_token_sub=alice"));
+  }
+
+  @Test
+  public void testSameSubjectExchangeForDelegationRequiredIssuerAuditsFailure() throws Exception {
+    // KNOX-3623: a subject token whose issuer is configured delegation-required may not be
+    // exchanged same-subject. That path normalizes the output issuer+audience and carries no act
+    // claim, so it would launder a login token into one indistinguishable from a natively-issued
+    // service token. Only an on-behalf-of exchange (which carries an act claim) is permitted.
+    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    filter.delegationRequiredIssuers.add(loginIssuer);
+    filter.valid.put("subtok", jwt("alice", loginIssuer));
+    final Capture<String> auditMessage = expectAudit(Action.TOKEN_EXCHANGE, "USER/alice",
+        ResourceType.PRINCIPAL, ActionOutcome.FAILURE);
+    handler.handle(request("subtok", JWT_TYPE, null, null), response, chain);
+
+    assertFalse(filter.continued);
+    assertEquals(HttpServletResponse.SC_BAD_REQUEST, filter.errorStatus);
+    assertEquals("invalid_request", filter.error);
+    assertTrue(filter.errorDescription.contains("delegation is required"));
+    EasyMock.verify(auditor);
+    assertTrue(auditMessage.getValue().contains("event_type=token_exchange_denied"));
+    assertTrue(auditMessage.getValue().contains("deny_reason=same_subject_exchange_requires_delegation"));
+    assertTrue(auditMessage.getValue().contains("subject_token_iss=" + loginIssuer));
+    assertTrue(auditMessage.getValue().contains("subject_token_sub=alice"));
+  }
+
+  @Test
+  public void testSameSubjectExchangeForDelegationRequiredProvenanceAuditsFailure() throws Exception {
+    // The delegation-required guard also keys on the inherited knox_token_provenance claim: a token
+    // already laundered once (its iss normalized to an unlisted exchange issuer) still originates from
+    // a delegation-required issuer, so a further same-subject exchange of it is refused too.
+    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    final String intermediateIssuer = "https://knox/gateway/knox-knoxidf-tokenexchange/knoxidf";
+    filter.delegationRequiredIssuers.add(loginIssuer);
+    filter.valid.put("subtok", jwtWithProvenance("alice", intermediateIssuer, loginIssuer));
+    final Capture<String> auditMessage = expectAudit(Action.TOKEN_EXCHANGE, "USER/alice",
+        ResourceType.PRINCIPAL, ActionOutcome.FAILURE);
+    handler.handle(request("subtok", JWT_TYPE, null, null), response, chain);
+
+    assertFalse(filter.continued);
+    assertEquals(HttpServletResponse.SC_BAD_REQUEST, filter.errorStatus);
+    assertEquals("invalid_request", filter.error);
+    assertTrue(filter.errorDescription.contains("delegation is required"));
+    EasyMock.verify(auditor);
+    assertTrue(auditMessage.getValue().contains("deny_reason=same_subject_exchange_requires_delegation"));
+  }
+
+  @Test
+  public void testDelegationExchangeForDelegationRequiredIssuerStillSucceeds() throws Exception {
+    // The delegation-required guard only closes the same-subject path. An on-behalf-of exchange of
+    // the same issuer (an actor_token is present) still succeeds and carries the actor as its act
+    // claim, which downstream sinks (e.g. client registration) can reject on their own terms.
+    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    filter.delegationRequiredIssuers.add(loginIssuer);
+    filter.delegationServerEnabled = true;
+    filter.valid.put("subtok", jwt("alice", loginIssuer));
+    filter.valid.put("acttok", jwt("svc-dataservice", "https://k8s"));
+    handler.handle(delegationRequest("subtok", "acttok", JWT_TYPE, null, null, null), response, chain);
+
+    assertTrue(filter.continued);
+    assertEquals(-1, filter.errorStatus);
+  }
+
+  @Test
+  public void testSameSubjectExchangeForUnlistedIssuerUnaffected() throws Exception {
+    // An issuer that is not configured delegation-required keeps the ordinary same-subject behavior.
+    filter.delegationRequiredIssuers.add("https://some-other-issuer");
+    filter.valid.put("subtok", jwt("alice", "KNOXSSO"));
+    handler.handle(request("subtok", JWT_TYPE, null, null), response, chain);
+
+    assertTrue(filter.continued);
+    assertEquals(-1, filter.errorStatus);
+  }
+
+  @Test
+  public void testSameSubjectExchangeStampsProvenanceWithSubjectIssuerWhenEnabled() throws Exception {
+    // KNOX-3623 (provenance): with the feature on, a same-subject exchange stamps the subject
+    // token's own issuer as the output's origin provenance, so a downstream sink can tell the
+    // output apart from a natively-issued service token.
+    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    filter.tokenExchangeProvenanceClaimEnabled = true;
+    filter.valid.put("subtok", jwt("alice", loginIssuer));
+    handler.handle(provenanceRequest("subtok", null, null), response, chain);
+
+    assertTrue(filter.continued);
+    assertTrue(provenanceAttr.hasCaptured());
+    assertEquals(loginIssuer, provenanceAttr.getValue());
+  }
+
+  @Test
+  public void testExchangeDoesNotStampProvenanceWhenDisabled() throws Exception {
+    // Default off: a subject_token without a provenance claim gets none stamped, preserving
+    // pre-KNOX-3623 output.
+    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    filter.valid.put("subtok", jwt("alice", loginIssuer));
+    handler.handle(provenanceRequest("subtok", null, null), response, chain);
+
+    assertTrue(filter.continued);
+    assertFalse(provenanceAttr.hasCaptured());
+  }
+
+  @Test
+  public void testExchangeCarriesForwardExistingProvenanceStickily() throws Exception {
+    // Sticky: when the subject_token already carries a provenance claim (it was itself an exchange
+    // output), a second exchange must keep that original origin issuer, not overwrite it with the
+    // subject_token's own (intermediate) issuer. Otherwise a double exchange would launder the origin.
+    final String originIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    final String intermediateIssuer = "https://knox/gateway/knox-knoxidf-tokenexchange/knoxidf";
+    filter.tokenExchangeProvenanceClaimEnabled = true;
+    filter.valid.put("subtok", jwtWithProvenance("alice", intermediateIssuer, originIssuer));
+    handler.handle(provenanceRequest("subtok", null, null), response, chain);
+
+    assertTrue(filter.continued);
+    assertTrue(provenanceAttr.hasCaptured());
+    assertEquals(originIssuer, provenanceAttr.getValue());
+  }
+
+  @Test
+  public void testExchangeCarriesForwardExistingProvenanceWhenStampingDisabled() throws Exception {
+    // Carry-forward does not depend on this topology's stamping flag: otherwise re-exchanging a
+    // provenanced token at a topology that does not stamp would drop the claim and launder the origin.
+    final String originIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    final String intermediateIssuer = "https://knox/gateway/knox-knoxidf-tokenexchange/knoxidf";
+    filter.valid.put("subtok", jwtWithProvenance("alice", intermediateIssuer, originIssuer));
+    handler.handle(provenanceRequest("subtok", null, null), response, chain);
+
+    assertTrue(filter.continued);
+    assertTrue(provenanceAttr.hasCaptured());
+    assertEquals(originIssuer, provenanceAttr.getValue());
+  }
+
+  @Test
+  public void testDelegationExchangeStampsProvenanceFromSubjectToken() throws Exception {
+    // The provenance is single-valued and follows the subject across both branches: an on-behalf-of
+    // exchange stamps the subject_token's origin issuer (the actor identity is carried separately by
+    // the act claim, not by provenance).
+    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    filter.tokenExchangeProvenanceClaimEnabled = true;
+    filter.delegationServerEnabled = true;
+    filter.valid.put("subtok", jwt("alice", loginIssuer));
+    filter.valid.put("acttok", jwt("svc-dataservice", "https://k8s"));
+    handler.handle(provenanceRequest("subtok", "acttok", JWT_TYPE), response, chain);
+
+    assertTrue(filter.continued);
+    assertTrue(provenanceAttr.hasCaptured());
+    assertEquals(loginIssuer, provenanceAttr.getValue());
   }
 
   @Test
@@ -1466,6 +1613,41 @@ public class TokenExchangeHandlerTest {
   }
 
   /**
+   * Like {@link #jwt(String, String)} but already carrying a {@code knox_token_provenance} claim,
+   * modeling a subject_token that was itself the output of an earlier exchange. Used to assert the
+   * sticky carry-forward rule: a second exchange must keep the original origin issuer, not overwrite
+   * it with this token's own issuer.
+   */
+  private static JWT jwtWithProvenance(String subject, String issuer, String provenance) {
+    final JWT jwt = EasyMock.createNiceMock(JWT.class);
+    EasyMock.expect(jwt.getSubject()).andReturn(subject).anyTimes();
+    EasyMock.expect(jwt.getIssuer()).andReturn(issuer).anyTimes();
+    EasyMock.expect(jwt.getClaimAsObject(EasyMock.anyString())).andReturn(null).anyTimes();
+    EasyMock.expect(jwt.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM)).andReturn(provenance).anyTimes();
+    EasyMock.replay(jwt);
+    return jwt;
+  }
+
+  /**
+   * Build a token-exchange request (subject_token plus optional actor_token) capturing the
+   * provenance request attribute the handler stamps for the downstream KNOXTOKEN service. Pass null
+   * actor parameters for a same-subject exchange.
+   */
+  private HttpServletRequest provenanceRequest(String subjectToken, String actorToken, String actorTokenType) {
+    final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(request.getParameter(JWTFederationFilter.SUBJECT_TOKEN)).andReturn(subjectToken).anyTimes();
+    EasyMock.expect(request.getParameter(JWTFederationFilter.SUBJECT_TOKEN_TYPE)).andReturn(JWT_TYPE).anyTimes();
+    EasyMock.expect(request.getParameter(JWTFederationFilter.ACTOR_TOKEN)).andReturn(actorToken).anyTimes();
+    EasyMock.expect(request.getParameter(JWTFederationFilter.ACTOR_TOKEN_TYPE)).andReturn(actorTokenType).anyTimes();
+    provenanceAttr = EasyMock.newCapture();
+    request.setAttribute(EasyMock.eq(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_REQUEST_ATTR),
+        EasyMock.capture(provenanceAttr));
+    EasyMock.expectLastCall().anyTimes();
+    EasyMock.replay(request);
+    return request;
+  }
+
+  /**
    * A {@link JWTFederationFilter} whose validation and context-establishment callbacks are
    * replaced with recording stubs, so the handler's own logic can be exercised in isolation.
    */
@@ -1482,6 +1664,8 @@ public class TokenExchangeHandlerTest {
     private boolean delegationEnforceRequestedAudienceRequired;
     private boolean delegationEnforceRequestedAudienceMaxOne;
     private boolean tokenExchangeSameSubjectRequestedAudienceEnabled;
+    private final Set<String> delegationRequiredIssuers = new HashSet<>();
+    private boolean tokenExchangeProvenanceClaimEnabled;
     // Defaults to an "allow" decision so every pre-existing test that never sets this field
     // keeps passing unmodified.
     private PolicyDecision policyDecision = new PolicyDecision(null, 0);
@@ -1511,6 +1695,16 @@ public class TokenExchangeHandlerTest {
     @Override
     boolean isTokenExchangeSameSubjectRequestedAudienceEnabled() {
       return tokenExchangeSameSubjectRequestedAudienceEnabled;
+    }
+
+    @Override
+    boolean isDelegationRequiredForIssuer(String issuer) {
+      return issuer != null && delegationRequiredIssuers.contains(issuer);
+    }
+
+    @Override
+    boolean isTokenExchangeProvenanceClaimEnabled() {
+      return tokenExchangeProvenanceClaimEnabled;
     }
 
     @Override

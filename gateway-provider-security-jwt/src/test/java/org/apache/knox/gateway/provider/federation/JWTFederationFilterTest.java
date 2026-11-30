@@ -19,6 +19,7 @@ package org.apache.knox.gateway.provider.federation;
 
 import static org.apache.knox.gateway.security.CommonTokenConstants.CLIENT_CREDENTIALS;
 import static org.apache.knox.gateway.security.CommonTokenConstants.GRANT_TYPE;
+import static org.apache.knox.gateway.security.CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM;
 import static org.apache.knox.gateway.provider.federation.jwt.filter.AbstractJWTFilter.JWT_DEFAULT_ISSUER;
 import static org.apache.knox.gateway.provider.federation.jwt.filter.RequestAudienceValidatorService.REQUEST_AUDIENCE_VALIDATOR_PARAM;
 import static org.apache.knox.gateway.provider.federation.jwt.filter.SSOCookieFederationFilter.DEFAULT_SSO_COOKIE_NAME;
@@ -47,6 +48,7 @@ import org.apache.knox.gateway.provider.federation.jwt.filter.RequestAudienceVal
 import org.apache.knox.gateway.provider.federation.jwt.filter.SignatureVerificationCache;
 import org.apache.knox.gateway.security.PrimaryPrincipal;
 import org.apache.knox.gateway.security.SubjectUtils;
+import org.apache.knox.gateway.security.TokenProvenancePrincipal;
 import org.apache.knox.gateway.security.TokenIdPrincipal;
 import org.apache.knox.gateway.services.security.token.TokenMetadata;
 import org.apache.knox.gateway.services.security.token.UnknownTokenException;
@@ -58,6 +60,10 @@ import org.junit.Before;
 import org.junit.Test;
 
 import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 
 public class JWTFederationFilterTest extends AbstractJWTFilterTest {
@@ -587,15 +593,76 @@ public class JWTFederationFilterTest extends AbstractJWTFilterTest {
         filter.lastSerializedToken);
   }
 
+  /*
+   * KNOX-3623: a bearer token carrying the sticky knox_token_provenance claim (stamped by an upstream
+   * RFC 8693 exchange) must surface on the authenticated Subject as a TokenProvenancePrincipal, so a
+   * downstream sink (e.g. KnoxIDF client registration) can refuse a laundered login token. This is the
+   * one place a validated JWT becomes a Subject, so the extraction is pinned here.
+   */
+  @Test
+  public void testProvenanceClaimSurfacesAsPrincipalOnSubject() throws Exception {
+    final String originIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    final HookRecordingFilter filter = new HookRecordingFilter();
+    filter.setTokenService(new TestJWTokenAuthority(publicKey));
+    filter.init(new TestFilterConfig(getProperties()));
+
+    final SignedJWT jwt = getProvenanceJWT("alice", originIssuer);
+    final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(request.getHeader("Authorization"))
+        .andReturn(JWTFederationFilter.BEARER + jwt.serialize()).anyTimes();
+    EasyMock.expect(request.getRequestURL()).andReturn(new StringBuffer(SERVICE_URL)).anyTimes();
+    EasyMock.replay(request);
+    filter.doFilter(request, EasyMock.createNiceMock(HttpServletResponse.class), new TestFilterChain());
+
+    Assert.assertNotNull(filter.lastSubject);
+    assertEquals(originIssuer, SubjectUtils.getTokenProvenance(filter.lastSubject));
+  }
+
+  @Test
+  public void testAbsentProvenanceClaimYieldsNoPrincipal() throws Exception {
+    final HookRecordingFilter filter = new HookRecordingFilter();
+    filter.setTokenService(new TestJWTokenAuthority(publicKey));
+    filter.init(new TestFilterConfig(getProperties()));
+
+    final SignedJWT jwt = getJWT(JWT_DEFAULT_ISSUER, "alice",
+        new Date(System.currentTimeMillis() + 60000), privateKey);
+    final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(request.getHeader("Authorization"))
+        .andReturn(JWTFederationFilter.BEARER + jwt.serialize()).anyTimes();
+    EasyMock.expect(request.getRequestURL()).andReturn(new StringBuffer(SERVICE_URL)).anyTimes();
+    EasyMock.replay(request);
+    filter.doFilter(request, EasyMock.createNiceMock(HttpServletResponse.class), new TestFilterChain());
+
+    Assert.assertNotNull(filter.lastSubject);
+    Assert.assertNull(SubjectUtils.getTokenProvenance(filter.lastSubject));
+    Assert.assertTrue(filter.lastSubject.getPrincipals(TokenProvenancePrincipal.class).isEmpty());
+  }
+
+  /** Build a signed bearer JWT carrying the knox_token_provenance claim. */
+  private SignedJWT getProvenanceJWT(final String sub, final String provenance) throws Exception {
+    final JWTClaimsSet claims = new JWTClaimsSet.Builder()
+        .issuer(JWT_DEFAULT_ISSUER)
+        .subject(sub)
+        .expirationTime(new Date(System.currentTimeMillis() + 60000))
+        .claim(TOKEN_EXCHANGE_PROVENANCE_CLAIM, provenance)
+        .build();
+    final SignedJWT signedJWT = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256), claims);
+    final JWSSigner signer = new RSASSASigner(privateKey);
+    signedJWT.sign(signer);
+    return signedJWT;
+  }
+
   private static final class HookRecordingFilter extends TestJWTFederationFilter {
     private int hookInvocations;
     private String lastSerializedToken;
+    private Subject lastSubject;
 
     @Override
     protected Subject createSubjectFromToken(JWT token, String serializedToken) throws UnknownTokenException {
       hookInvocations++;
       lastSerializedToken = serializedToken;
-      return super.createSubjectFromToken(token, serializedToken);
+      lastSubject = super.createSubjectFromToken(token, serializedToken);
+      return lastSubject;
     }
   }
 

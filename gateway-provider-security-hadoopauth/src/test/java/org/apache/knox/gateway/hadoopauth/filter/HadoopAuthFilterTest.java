@@ -605,6 +605,8 @@ public class HadoopAuthFilterTest {
       expect(filterConfig.getInitParameter(RequestAudienceValidatorService.REQUEST_AUDIENCE_VALIDATOR_PARAM)).andReturn(null).anyTimes();
       expect(filterConfig.getInitParameter(JWTFederationFilter.ALLOWED_GRANT_TYPES)).andReturn(null).anyTimes();
       expect(filterConfig.getInitParameter(JWTFederationFilter.ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN)).andReturn(null).anyTimes();
+      expect(filterConfig.getInitParameter(JWTFederationFilter.TOKEN_EXCHANGE_DELEGATION_REQUIRED_ISSUERS)).andReturn(null).anyTimes();
+      expect(filterConfig.getInitParameter(JWTFederationFilter.TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED)).andReturn(null).anyTimes();
     }
 
     final ServletContext servletContext = createMock(ServletContext.class);

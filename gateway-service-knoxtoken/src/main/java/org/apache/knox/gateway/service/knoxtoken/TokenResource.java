@@ -1351,6 +1351,18 @@ public class TokenResource {
       customAttributes.putAll(userContext.userParams);
     }
 
+    // KNOX-3623: the knox_token_provenance claim (CommonTokenConstants) is reserved -- never taken from
+    // claim mappings or user params. An exchange mint uses the value the exchange path resolved; any other
+    // mint carries forward the provenance of the caller's own authenticated token, so re-minting a
+    // laundered token outside an exchange does not drop it. A plain mint never stamps a new value.
+    customAttributes.remove(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM);
+    final String provenanceIssuer = Boolean.TRUE.equals(request.getAttribute(CommonTokenConstants.TOKEN_EXCHANGE_REQUEST_ATTR))
+        ? (String) request.getAttribute(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_REQUEST_ATTR)
+        : SubjectUtils.getTokenProvenance(subject);
+    if (StringUtils.isNotBlank(provenanceIssuer)) {
+      customAttributes.put(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM, provenanceIssuer);
+    }
+
     if (!customAttributes.isEmpty()) {
       jwtAttributesBuilder.setCustomAttributes(customAttributes);
     }

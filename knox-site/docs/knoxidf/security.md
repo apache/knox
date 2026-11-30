@@ -169,6 +169,52 @@ Only the actor chain is checked. A token minted for an impersonated user without
 carries no `act` claim, and a token presented as a passcode carries no actor chain, so neither is
 refused.
 
+### Refusing laundered login tokens by provenance
+
+The checks above refuse a caller that *is* a client or carries an `act` claim. They do not, on
+their own, stop a different laundering path: a user's login token (issued by an SSO/login issuer)
+run through a **same-subject** RFC 8693 exchange. That exchange normalizes the output's issuer and
+audience to the exchange topology's own values and carries no `act` claim, so its output looks like
+a natively-issued service token and would pass every check above.
+
+Two cooperating controls close this path, both off by default:
+
+1. On the **exchange** topology, list the login issuer under
+   `token.exchange.delegation.required.issuers`. A same-subject exchange of a token from that
+   issuer (by `iss` or by inherited `knox_token_provenance`) is then refused outright
+   (`400 invalid_request`); it can only be exchanged on-behalf-of, which carries an `act` claim
+   the delegated-callers check already rejects. List it on every exchange topology that accepts
+   the login issuer's tokens.
+2. Independently (defense in depth), enable `token.exchange.provenance.claim.enabled` on every
+   exchange topology that accepts the login issuer's tokens, so an exchange stamps the subject's
+   origin issuer into the minted token as the sticky `knox_token_provenance` claim, then list the
+   login issuer under `knoxidf.client.registration.denied.provenance.issuers` on the registration
+   topology:
+
+```xml
+<param>
+    <name>knoxidf.client.registration.denied.provenance.issuers</name>
+    <value>https://knox/gateway/knox-knoxidf-auth-sso/knoxidf</value>
+</param>
+```
+
+The provenance claim is single-valued and sticky. Once stamped, it is carried forward verbatim by
+every later exchange (whether or not that topology enables stamping) and by a `KNOXTOKEN` mint
+authenticated with the provenanced token, so neither a second exchange nor a re-mint can launder the
+origin away. The flag only gates stamping a *new* value from a token's `iss`. A natively-issued
+service token carries no provenance claim, so it is unaffected. The actor identity in a delegated
+exchange is carried separately by the `act` claim, not by provenance.
+
+Limits:
+
+- A token minted outside an exchange (for example a `KNOXTOKEN` mint by a user authenticated with
+  an SSO cookie) gets no new provenance. Once exchanged at a stamping topology its provenance is
+  that minting topology's issuer, so list that issuer in the deny-list too if such tokens must not
+  register a client.
+- The claim on a subject token is trusted as presented. An issuer the exchange topology trusts can
+  set it itself, and a value it sets is carried forward in place of its own `iss`. Do not rely on
+  denying an issuer that can mint arbitrary claims.
+
 ### Registerable-scope whitelist
 
 A client cannot self-assign an arbitrary scope at registration. The server bounds the scopes a

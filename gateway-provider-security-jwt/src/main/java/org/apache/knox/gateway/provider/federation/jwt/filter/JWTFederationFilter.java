@@ -141,6 +141,18 @@ public class JWTFederationFilter extends AbstractJWTFilter {
   // authorized by the delegation policy regardless of this flag).
   public static final String TOKEN_EXCHANGE_SAME_SUBJECT_REQUESTED_AUDIENCE_ENABLED = "token.exchange.same.subject.requested.audience.enabled";
 
+  // Topology provider param (default false): when true, an RFC 8693 exchange of a subject_token that has
+  // no knox_token_provenance claim (CommonTokenConstants) stamps its iss as that claim, letting a
+  // downstream sink (e.g. KnoxIDF client registration) reject a laundered token. An existing claim is
+  // carried forward regardless of this flag; off only means no new claim is stamped.
+  public static final String TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED = "token.exchange.provenance.claim.enabled";
+
+  // Topology provider param (default unset): comma-separated issuers whose tokens may be exchanged only
+  // as a delegation (on-behalf-of). A plain same-subject exchange of such a token is refused, so the
+  // output always carries an act claim a downstream resource can reject. Matched against the
+  // subject_token's iss and its knox_token_provenance claim; no effect on a delegation exchange.
+  public static final String TOKEN_EXCHANGE_DELEGATION_REQUIRED_ISSUERS = "token.exchange.delegation.required.issuers";
+
   // Topology provider param (default unset): comma-separated grant_type values the token endpoint
   // accepts; any other is rejected before its credentials are validated. When set, every request's
   // form body is parsed, so do not set it on a topology that proxies form posts.
@@ -190,6 +202,8 @@ public class JWTFederationFilter extends AbstractJWTFilter {
   private boolean delegationEnforceRequestedAudienceRequired;
   private boolean delegationEnforceRequestedAudienceMaxOne;
   private boolean tokenExchangeSameSubjectRequestedAudienceEnabled;
+  private Set<String> tokenExchangeDelegationRequiredIssuers = new HashSet<>();
+  private boolean tokenExchangeProvenanceClaimEnabled;
   private AllowedGrantTypes allowedGrantTypes = AllowedGrantTypes.ALL;
   private boolean allowClientSecretAsAccessToken;
 
@@ -267,6 +281,19 @@ public class JWTFederationFilter extends AbstractJWTFilter {
     delegationEnforceRequestedAudienceRequired = Boolean.parseBoolean(filterConfig.getInitParameter(DELEGATION_ENFORCE_REQUESTED_AUDIENCE_REQUIRED));
     delegationEnforceRequestedAudienceMaxOne = Boolean.parseBoolean(filterConfig.getInitParameter(DELEGATION_ENFORCE_REQUESTED_AUDIENCE_MAX_ONE));
     tokenExchangeSameSubjectRequestedAudienceEnabled = Boolean.parseBoolean(filterConfig.getInitParameter(TOKEN_EXCHANGE_SAME_SUBJECT_REQUESTED_AUDIENCE_ENABLED));
+
+    // Issuers restricted to delegation-only exchange; blank/absent -> none restricted.
+    tokenExchangeDelegationRequiredIssuers = new HashSet<>();
+    final String delegationRequiredIssuersParam = filterConfig.getInitParameter(TOKEN_EXCHANGE_DELEGATION_REQUIRED_ISSUERS);
+    if (StringUtils.isNotBlank(delegationRequiredIssuersParam)) {
+      for (String issuer : parseToListOfStrings(delegationRequiredIssuersParam)) {
+        if (StringUtils.isNotBlank(issuer)) {
+          tokenExchangeDelegationRequiredIssuers.add(issuer);
+        }
+      }
+    }
+
+    tokenExchangeProvenanceClaimEnabled = Boolean.parseBoolean(filterConfig.getInitParameter(TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED));
 
     allowedGrantTypes = AllowedGrantTypes.parse(filterConfig.getInitParameter(ALLOWED_GRANT_TYPES));
     allowClientSecretAsAccessToken = Boolean.parseBoolean(filterConfig.getInitParameter(ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN));
@@ -973,6 +1000,16 @@ public class JWTFederationFilter extends AbstractJWTFilter {
 
   boolean isTokenExchangeSameSubjectRequestedAudienceEnabled() {
     return tokenExchangeSameSubjectRequestedAudienceEnabled;
+  }
+
+  /** Whether a same-subject exchange of a token from (or provenanced to) {@code issuer} is refused (false when none configured). */
+  boolean isDelegationRequiredForIssuer(String issuer) {
+    return issuer != null && tokenExchangeDelegationRequiredIssuers.contains(issuer);
+  }
+
+  /** Whether an exchange stamps a not-yet-provenanced subject's iss as the knox_token_provenance claim (default false). */
+  boolean isTokenExchangeProvenanceClaimEnabled() {
+    return tokenExchangeProvenanceClaimEnabled;
   }
 
   PolicyDecision evaluateDelegationPolicy(PolicyCheckRequest request) {

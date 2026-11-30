@@ -100,6 +100,7 @@ import org.apache.knox.gateway.security.CommonTokenConstants;
 import org.apache.knox.gateway.security.GroupPrincipal;
 import org.apache.knox.gateway.security.ImpersonatedPrincipal;
 import org.apache.knox.gateway.security.PrimaryPrincipal;
+import org.apache.knox.gateway.security.TokenProvenancePrincipal;
 import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.knox.gateway.services.ServiceLifecycleException;
 import org.apache.knox.gateway.services.ServiceType;
@@ -149,6 +150,7 @@ public class TokenServiceResourceTest {
   private List<String> exchangeRequestedAudiences;
   private Integer exchangeRequestedTtlSec;
   private Boolean tokenExchangeRequestOriginated;
+  private String exchangeProvenanceIssuer;
   private static final Auditor ORIGINAL_AUDITOR = TokenResource.auditor;
   private JWTokenAuthority authority;
   private TestTokenStateService tss = new TestTokenStateService();
@@ -235,6 +237,10 @@ public class TokenServiceResourceTest {
     if (Boolean.TRUE.equals(tokenExchangeRequestOriginated)) {
       EasyMock.expect(request.getAttribute(CommonTokenConstants.TOKEN_EXCHANGE_REQUEST_ATTR))
           .andReturn(Boolean.TRUE).anyTimes();
+    }
+    if (exchangeProvenanceIssuer != null) {
+      EasyMock.expect(request.getAttribute(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_REQUEST_ATTR))
+          .andReturn(exchangeProvenanceIssuer).anyTimes();
     }
 
     GatewayServices services = EasyMock.createNiceMock(GatewayServices.class);
@@ -587,6 +593,129 @@ public class TokenServiceResourceTest {
     assertEquals(2, audiences.size());
     assertTrue(audiences.contains("https://recipient1"));
     assertTrue(audiences.contains("service-a"));
+  }
+
+  @Test
+  public void testExchangeProvenanceAttributeBecomesClaim() throws Exception {
+    // KNOX-3623: when the token-exchange handler stamps a provenance request attribute (the subject's
+    // origin issuer), the minted token must carry it verbatim as the knox_token_provenance claim so a
+    // downstream sink can refuse a laundered login token.
+    final String originIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
+    tokenExchangeRequestOriginated = true;
+    exchangeProvenanceIssuer = originIssuer;
+    final Map<String, String> contextExpectations = new HashMap<>();
+    configureCommonExpectations(contextExpectations);
+
+    TokenResource tr = new TokenResource();
+    tr.request = request;
+    tr.context = context;
+    tr.init();
+
+    Response retResponse = tr.doGet();
+    assertEquals(200, retResponse.getStatus());
+
+    JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
+    assertEquals(originIssuer, parsedToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM));
+  }
+
+  @Test
+  public void testNoProvenanceAttributeYieldsNoProvenanceClaim() throws Exception {
+    // Default: without a provenance request attribute the minted token carries no provenance claim.
+    final Map<String, String> contextExpectations = new HashMap<>();
+    configureCommonExpectations(contextExpectations);
+
+    TokenResource tr = new TokenResource();
+    tr.request = request;
+    tr.context = context;
+    tr.init();
+
+    Response retResponse = tr.doGet();
+    assertEquals(200, retResponse.getStatus());
+
+    JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
+    assertNull(parsedToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM));
+  }
+
+  @Test
+  public void testPlainMintCarriesCallerTokenProvenance() throws Exception {
+    // KNOX-3623: a mint outside an exchange, by a caller authenticated with a provenanced token, must
+    // carry that provenance forward; otherwise re-minting a laundered token at KNOXTOKEN would drop it.
+    final Map<String, String> contextExpectations = new HashMap<>();
+    configureCommonExpectations(contextExpectations);
+
+    TokenResource tr = new TokenResource();
+    tr.request = request;
+    tr.context = context;
+    tr.init();
+
+    final Response retResponse = doGetAs(tr, createTestSubjectWithProvenance(USER_NAME, "KNOXSSO"));
+    assertEquals(200, retResponse.getStatus());
+
+    JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
+    assertEquals("KNOXSSO", parsedToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM));
+  }
+
+  @Test
+  public void testExchangeMintIgnoresCallerSubjectProvenance() throws Exception {
+    // KNOX-3623: on an exchange mint the exchange path alone decides the provenance (from the subject
+    // token). The authenticated Subject may be a delegation actor, whose provenance must not leak onto
+    // the subject's token; with no resolved provenance the minted token carries none.
+    tokenExchangeRequestOriginated = true;
+    final Map<String, String> contextExpectations = new HashMap<>();
+    configureCommonExpectations(contextExpectations);
+
+    TokenResource tr = new TokenResource();
+    tr.request = request;
+    tr.context = context;
+    tr.init();
+
+    final Response retResponse = doGetAs(tr, createTestSubjectWithProvenance(USER_NAME, "actor-origin"));
+    assertEquals(200, retResponse.getStatus());
+
+    JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
+    assertNull(parsedToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM));
+  }
+
+  @Test
+  public void testProvenanceAttributeIgnoredOutsideExchange() throws Exception {
+    // KNOX-3623: the provenance request attribute is honored only on a request the exchange path marked
+    // as exchange-originated.
+    exchangeProvenanceIssuer = "KNOXSSO";
+    final Map<String, String> contextExpectations = new HashMap<>();
+    configureCommonExpectations(contextExpectations);
+
+    TokenResource tr = new TokenResource();
+    tr.request = request;
+    tr.context = context;
+    tr.init();
+
+    Response retResponse = tr.doGet();
+    assertEquals(200, retResponse.getStatus());
+
+    JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
+    assertNull(parsedToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM));
+  }
+
+  @Test
+  public void testHardcodedClaimMappingCannotSetProvenance() throws Exception {
+    // KNOX-3623: knox_token_provenance is reserved; a configured claim mapping must not plant a value
+    // (it would be carried forward by a later exchange in place of the real origin issuer).
+    final Map<String, String> contextExpectations = new HashMap<>();
+    contextExpectations.put("knox.token.hardcoded.claim.mappings",
+        CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM + "=forged;team=data");
+    configureCommonExpectations(contextExpectations);
+
+    TokenResource tr = new TokenResource();
+    tr.request = request;
+    tr.context = context;
+    tr.init();
+
+    Response retResponse = tr.doGet();
+    assertEquals(200, retResponse.getStatus());
+
+    JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
+    assertNull(parsedToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM));
+    assertEquals("data", parsedToken.getClaim("team"));
   }
 
   @Test
@@ -2751,6 +2880,16 @@ public class TokenServiceResourceTest {
    *
    * @return A Subject
    */
+  private Subject createTestSubjectWithProvenance(final String username, final String provenance) {
+    final Subject s = createTestSubject(username);
+    s.getPrincipals().add(new TokenProvenancePrincipal(provenance));
+    return s;
+  }
+
+  private static Response doGetAs(final TokenResource tr, final Subject caller) {
+    return Subject.doAs(caller, (PrivilegedAction<Response>) tr::doGet);
+  }
+
   private Subject createTestSubject(final String username, final String... groups) {
     Subject s = new Subject();
 

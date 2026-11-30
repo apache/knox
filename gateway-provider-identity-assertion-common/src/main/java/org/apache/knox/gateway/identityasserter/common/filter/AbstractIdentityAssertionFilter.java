@@ -53,6 +53,7 @@ import org.apache.knox.gateway.security.PrimaryPrincipal;
 import org.apache.knox.gateway.security.SubjectUtils;
 import org.apache.knox.gateway.security.TokenExchangePrincipal;
 import org.apache.knox.gateway.security.TokenIdPrincipal;
+import org.apache.knox.gateway.security.TokenProvenancePrincipal;
 
 public abstract class AbstractIdentityAssertionFilter extends AbstractIdentityAssertionBase implements Filter {
 
@@ -171,6 +172,11 @@ public abstract class AbstractIdentityAssertionFilter extends AbstractIdentityAs
           // This ensures the delegation chain is maintained through identity assertion
           final Set<ActorChainPrincipal> actorChainPrincipals = SubjectUtils.getActorChainPrincipal(currentSubject, subject);
           subject.getPrincipals().addAll(actorChainPrincipals);
+
+          // KNOX-3623: preserve the sticky knox_token_provenance origin issuer so a downstream sink
+          // (e.g. KnoxIDF client registration) can still refuse a laundered token after reassertion
+          final Set<TokenProvenancePrincipal> tokenProvenancePrincipals = SubjectUtils.getTokenProvenancePrincipals(currentSubject);
+          subject.getPrincipals().addAll(tokenProvenancePrincipals);
 
           // RFC 8693 Token Exchange: Preserve TokenExchangePrincipal for audit trail
           if (tokenExchangePrincipal != null) {

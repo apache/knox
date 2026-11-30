@@ -47,6 +47,7 @@ import jakarta.ws.rs.core.UriInfo;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,6 +64,7 @@ import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_REGIS
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_REGISTRATION_CLIENT_CALLERS_DENIED;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_REGISTRATION_CUSTOM_LOOPBACK_HOSTS;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_REGISTRATION_DELEGATED_CALLERS_DENIED;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_REGISTRATION_DENIED_PROVENANCE_ISSUERS;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.DEFAULT_SCOPES;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.OIDC_STANDARD_SCOPES;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFUtils.error;
@@ -80,6 +82,7 @@ public class RegistrationResource extends ClientCredentialsResource {
     boolean anonymousRegistrationAllowed;
     boolean clientCallersDenied;
     boolean delegatedCallersDenied;
+    Set<String> deniedProvenanceIssuers;
     Set<String> loopbackHosts;
     Set<String> registerableScopes;
 
@@ -105,8 +108,26 @@ public class RegistrationResource extends ClientCredentialsResource {
         // Secure by default: unless the deployment explicitly opts out, a delegated token cannot register a client.
         final String configuredDelegatedCallersDenied = servletContext.getInitParameter(CLIENT_REGISTRATION_DELEGATED_CALLERS_DENIED);
         this.delegatedCallersDenied = StringUtils.isBlank(configuredDelegatedCallersDenied) || Boolean.parseBoolean(configuredDelegatedCallersDenied);
+        // Refuse a caller whose token's knox_token_provenance (its exchange origin issuer) is in this
+        // list. Empty/undefined (default) => no provenance denied.
+        this.deniedProvenanceIssuers = parseDeniedProvenanceIssuers(servletContext.getInitParameter(CLIENT_REGISTRATION_DENIED_PROVENANCE_ISSUERS));
         this.loopbackHosts = parseLoopbackHosts(servletContext.getInitParameter(CLIENT_REGISTRATION_CUSTOM_LOOPBACK_HOSTS));
         this.registerableScopes = parseRegisterableScopes(servletContext.getInitParameter(CLIENT_REGISTRATION_ALLOWED_SCOPES));
+    }
+
+    // Origin issuers whose laundered tokens may not register a client (comma-separated, trimmed). Blank => empty.
+    static Set<String> parseDeniedProvenanceIssuers(String configured) {
+        if (StringUtils.isBlank(configured)) {
+            return Collections.emptySet();
+        }
+        final Set<String> issuers = new HashSet<>();
+        for (String issuer : configured.split(",")) {
+            final String trimmed = issuer.trim();
+            if (!trimmed.isEmpty()) {
+                issuers.add(trimmed);
+            }
+        }
+        return issuers;
     }
 
     // Build the set of scopes a client is permitted to register: the operator-configured whitelist
@@ -179,6 +200,10 @@ public class RegistrationResource extends ClientCredentialsResource {
             if (delegatedCallerDenied()) {
                 detail = "reason=delegated_caller_denied";
                 return error("access_denied", "A delegated token cannot register a client.");
+            }
+            if (provenanceDenied()) {
+                detail = "reason=provenance_denied";
+                return error("access_denied", "A token whose origin issuer is denied cannot register a client.");
             }
             if (StringUtils.isBlank(redirectUris)) {
                 detail = "reason=missing_redirect_uris";
@@ -332,6 +357,19 @@ public class RegistrationResource extends ClientCredentialsResource {
      */
     boolean delegatedCallerDenied() {
         return delegatedCallersDenied && SubjectUtils.getActorChainPrincipal(SubjectUtils.getCurrentSubject()) != null;
+    }
+
+    /**
+     * @return {@code true} when the caller's token carries a knox_token_provenance claim (its exchange
+     * origin issuer) in the configured denied list -- blocking a login token laundered through a
+     * same-subject exchange into a registration-capable credential.
+     */
+    boolean provenanceDenied() {
+        if (deniedProvenanceIssuers.isEmpty()) {
+            return false;
+        }
+        final String provenance = SubjectUtils.getTokenProvenance(SubjectUtils.getCurrentSubject());
+        return provenance != null && deniedProvenanceIssuers.contains(provenance);
     }
 
     private boolean isClientCaller() {
