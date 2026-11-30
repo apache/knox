@@ -26,7 +26,6 @@ import java.util.Map;
 
 import static org.easymock.EasyMock.expect;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -63,22 +62,33 @@ public class KnoxLdapServiceUserParamsProviderTest {
     final KnoxLDAPService ldapService = ldapServiceReturning("sam",
         new UserLookupResult(true, SAM_ATTRIBUTES, List.of("analyst"), false));
 
-    final Map<String, Object> params = new KnoxLdapServiceUserParamsProvider(ldapService).getParamsFor("sam", "openid");
+    final Map<String, Object> params = new KnoxLdapServiceUserParamsProvider(ldapService).getParamsFor("sam", "openid email");
 
-    assertEquals(Map.of("sub", "sam"), params);
+    assertEquals(Map.of("sub", "sam", "email", "sam@example.org", "email_verified", Boolean.TRUE), params);
+    EasyMock.verify(ldapService);
   }
 
   @Test
-  public void testMissingAttributesAreNull() throws Exception {
+  public void testOpenidAloneIsNotLookedUp() {
+    // No expectations: sub comes from the subject, so the user entry must not be looked up.
+    final KnoxLDAPService ldapService = EasyMock.createStrictMock(KnoxLDAPService.class);
+    EasyMock.replay(ldapService);
+
+    final Map<String, Object> params = new KnoxLdapServiceUserParamsProvider(ldapService).getParamsFor("sam", "openid offline_access");
+
+    assertEquals(Map.of("sub", "sam"), params);
+    EasyMock.verify(ldapService);
+  }
+
+  @Test
+  public void testMissingAttributesAreLeftOut() throws Exception {
     final KnoxLDAPService ldapService = ldapServiceReturning("sam",
         new UserLookupResult(true, Map.of("cn", "Sam Peterson"), List.of(), false));
 
     final Map<String, Object> params = new KnoxLdapServiceUserParamsProvider(ldapService).getParamsFor("sam", "openid profile email roles");
 
-    assertEquals("Sam Peterson", params.get("name"));
-    assertTrue(params.containsKey("email"));
-    assertNull(params.get("email"));
-    assertEquals(List.of(), params.get("roles"));
+    // No email, so no email_verified either: an unverifiable email must not be claimed verified
+    assertEquals(Map.of("sub", "sam", "name", "Sam Peterson", "roles", List.of()), params);
   }
 
   @Test
@@ -111,7 +121,7 @@ public class KnoxLdapServiceUserParamsProviderTest {
     EasyMock.replay(ldapService);
 
     try {
-      new KnoxLdapServiceUserParamsProvider(ldapService).getParamsFor("sam", "openid");
+      new KnoxLdapServiceUserParamsProvider(ldapService).getParamsFor("sam", "openid profile");
       fail("A failed lookup must not be reported as a user without params");
     } catch (RuntimeException e) {
       assertSame(cause, e.getCause());

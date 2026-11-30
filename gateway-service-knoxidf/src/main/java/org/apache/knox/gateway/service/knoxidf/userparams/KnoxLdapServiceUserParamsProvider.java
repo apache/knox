@@ -45,6 +45,9 @@ public class KnoxLdapServiceUserParamsProvider implements UserParamsProvider {
         }
 
         try {
+            if (!UserParamsClaims.needsUserEntry(scope)) {
+                return UserParamsClaims.subjectClaims(subjectName, scope);
+            }
             final UserLookupResult user = ldapService.lookupUser(subjectName, ATTRIBUTES);
             if (!user.found()) {
                 return new HashMap<>();

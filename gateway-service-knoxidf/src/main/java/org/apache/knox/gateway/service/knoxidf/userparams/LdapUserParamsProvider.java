@@ -145,6 +145,9 @@ public class LdapUserParamsProvider implements UserParamsProvider {
 
         LdapContext ctx = null;
         try {
+            if (!UserParamsClaims.needsUserEntry(scope)) {
+                return UserParamsClaims.subjectClaims(subjectName, scope);
+            }
             checkSearchFilters();
             ctx = createSystemContext();
             final LdapContext context = ctx;
