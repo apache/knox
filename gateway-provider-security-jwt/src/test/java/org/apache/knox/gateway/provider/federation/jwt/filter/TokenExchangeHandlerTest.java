@@ -424,78 +424,6 @@ public class TokenExchangeHandlerTest {
   }
 
   @Test
-  public void testSameSubjectExchangeForDelegationRequiredIssuerAuditsFailure() throws Exception {
-    // KNOX-3623: a subject token whose issuer is configured delegation-required may not be
-    // exchanged same-subject. That path normalizes the output issuer+audience and carries no act
-    // claim, so it would launder a login token into one indistinguishable from a natively-issued
-    // service token. Only an on-behalf-of exchange (which carries an act claim) is permitted.
-    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
-    filter.delegationRequiredIssuers.add(loginIssuer);
-    filter.valid.put("subtok", jwt("alice", loginIssuer));
-    final Capture<String> auditMessage = expectAudit(Action.TOKEN_EXCHANGE, "USER/alice",
-        ResourceType.PRINCIPAL, ActionOutcome.FAILURE);
-    handler.handle(request("subtok", JWT_TYPE, null, null), response, chain);
-
-    assertFalse(filter.continued);
-    assertEquals(HttpServletResponse.SC_BAD_REQUEST, filter.errorStatus);
-    assertEquals("invalid_request", filter.error);
-    assertTrue(filter.errorDescription.contains("delegation is required"));
-    EasyMock.verify(auditor);
-    assertTrue(auditMessage.getValue().contains("event_type=token_exchange_denied"));
-    assertTrue(auditMessage.getValue().contains("deny_reason=same_subject_exchange_requires_delegation"));
-    assertTrue(auditMessage.getValue().contains("subject_token_iss=" + loginIssuer));
-    assertTrue(auditMessage.getValue().contains("subject_token_sub=alice"));
-  }
-
-  @Test
-  public void testSameSubjectExchangeForDelegationRequiredProvenanceAuditsFailure() throws Exception {
-    // The delegation-required guard also keys on the inherited knox_token_provenance claim: a token
-    // already laundered once (its iss normalized to an unlisted exchange issuer) still originates from
-    // a delegation-required issuer, so a further same-subject exchange of it is refused too.
-    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
-    final String intermediateIssuer = "https://knox/gateway/knox-knoxidf-tokenexchange/knoxidf";
-    filter.delegationRequiredIssuers.add(loginIssuer);
-    filter.valid.put("subtok", jwtWithProvenance("alice", intermediateIssuer, loginIssuer));
-    final Capture<String> auditMessage = expectAudit(Action.TOKEN_EXCHANGE, "USER/alice",
-        ResourceType.PRINCIPAL, ActionOutcome.FAILURE);
-    handler.handle(request("subtok", JWT_TYPE, null, null), response, chain);
-
-    assertFalse(filter.continued);
-    assertEquals(HttpServletResponse.SC_BAD_REQUEST, filter.errorStatus);
-    assertEquals("invalid_request", filter.error);
-    assertTrue(filter.errorDescription.contains("delegation is required"));
-    EasyMock.verify(auditor);
-    assertTrue(auditMessage.getValue().contains("deny_reason=same_subject_exchange_requires_delegation"));
-  }
-
-  @Test
-  public void testDelegationExchangeForDelegationRequiredIssuerStillSucceeds() throws Exception {
-    // The delegation-required guard only closes the same-subject path. An on-behalf-of exchange of
-    // the same issuer (an actor_token is present) still succeeds and carries the actor as its act
-    // claim, which downstream sinks (e.g. client registration) can reject on their own terms.
-    final String loginIssuer = "https://knox/gateway/knox-knoxidf-auth-sso/knoxidf";
-    filter.delegationRequiredIssuers.add(loginIssuer);
-    filter.delegationServerEnabled = true;
-    filter.valid.put("subtok", jwt("alice", loginIssuer));
-    filter.valid.put("acttok", jwt("svc-dataservice", "https://k8s"));
-    handler.handle(delegationRequest("subtok", "acttok", JWT_TYPE, null, null, null), response, chain);
-
-    assertTrue(filter.continued);
-    assertEquals(-1, filter.errorStatus);
-  }
-
-  @Test
-  public void testSameSubjectExchangeForUnlistedIssuerUnaffected() throws Exception {
-    // An issuer that is not configured delegation-required keeps the ordinary same-subject behavior.
-    filter.delegationRequiredIssuers.add("https://some-other-issuer");
-    filter.valid.put("subtok", jwt("alice", "KNOXSSO"));
-    handler.handle(request("subtok", JWT_TYPE, null, null), response, chain);
-
-    assertTrue(filter.continued);
-    assertEquals(-1, filter.errorStatus);
-  }
-
-  @Test
   public void testSameSubjectExchangeStampsProvenanceWithSubjectIssuerWhenEnabled() throws Exception {
     // KNOX-3623 (provenance): with the feature on, a same-subject exchange stamps the subject
     // token's own issuer as the output's origin provenance, so a downstream sink can tell the
@@ -1664,7 +1592,6 @@ public class TokenExchangeHandlerTest {
     private boolean delegationEnforceRequestedAudienceRequired;
     private boolean delegationEnforceRequestedAudienceMaxOne;
     private boolean tokenExchangeSameSubjectRequestedAudienceEnabled;
-    private final Set<String> delegationRequiredIssuers = new HashSet<>();
     private boolean tokenExchangeProvenanceClaimEnabled;
     // Defaults to an "allow" decision so every pre-existing test that never sets this field
     // keeps passing unmodified.
@@ -1695,11 +1622,6 @@ public class TokenExchangeHandlerTest {
     @Override
     boolean isTokenExchangeSameSubjectRequestedAudienceEnabled() {
       return tokenExchangeSameSubjectRequestedAudienceEnabled;
-    }
-
-    @Override
-    boolean isDelegationRequiredForIssuer(String issuer) {
-      return issuer != null && delegationRequiredIssuers.contains(issuer);
     }
 
     @Override

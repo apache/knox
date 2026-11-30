@@ -177,19 +177,23 @@ run through a **same-subject** RFC 8693 exchange. That exchange normalizes the o
 audience to the exchange topology's own values and carries no `act` claim, so its output looks like
 a natively-issued service token and would pass every check above.
 
-Two cooperating controls close this path, both off by default:
+A provenance claim closes this path, off by default. Enable stamping on every exchange topology that
+accepts the login issuer's tokens, so an exchange records the subject's origin issuer in the minted
+token as the sticky `knox_token_provenance` claim:
 
-1. On the **exchange** topology, list the login issuer under
-   `token.exchange.delegation.required.issuers`. A same-subject exchange of a token from that
-   issuer (by `iss` or by inherited `knox_token_provenance`) is then refused outright
-   (`400 invalid_request`); it can only be exchanged on-behalf-of, which carries an `act` claim
-   the delegated-callers check already rejects. List it on every exchange topology that accepts
-   the login issuer's tokens.
-2. Independently (defense in depth), enable `token.exchange.provenance.claim.enabled` on every
-   exchange topology that accepts the login issuer's tokens, so an exchange stamps the subject's
-   origin issuer into the minted token as the sticky `knox_token_provenance` claim, then list the
-   login issuer under `knoxidf.client.registration.denied.provenance.issuers` on the registration
-   topology:
+```xml
+<param>
+    <name>token.exchange.provenance.claim.enabled</name>
+    <value>true</value>
+</param>
+```
+
+This `JWTProvider` parameter overrides the gateway-wide default
+`gateway.knox.token.exchange.provenance.claim.enabled` in `gateway-site.xml` (itself `false`), so
+stamping can be turned on for every exchange topology at once and turned off where it is not wanted.
+
+Then list the login issuer under `knoxidf.client.registration.denied.provenance.issuers` on the
+registration topology:
 
 ```xml
 <param>
@@ -198,19 +202,38 @@ Two cooperating controls close this path, both off by default:
 </param>
 ```
 
+A caller whose token carries a listed provenance cannot register a client, nor use the other
+`/client` token endpoints (`getUserTokens`, `revoke`, `revokeTokens`, `enable`, `enableTokens`,
+`disable`, `disableTokens`) to list, revoke, re-enable or disable the user's tokens and clients.
+
 The provenance claim is single-valued and sticky. Once stamped, it is carried forward verbatim by
 every later exchange (whether or not that topology enables stamping) and by a `KNOXTOKEN` mint
-authenticated with the provenanced token, so neither a second exchange nor a re-mint can launder the
-origin away. The flag only gates stamping a *new* value from a token's `iss`. A natively-issued
-service token carries no provenance claim, so it is unaffected. The actor identity in a delegated
-exchange is carried separately by the `act` claim, not by provenance.
+authenticated with the provenanced token, so for a token that already carries it, neither a second
+exchange nor a re-mint can launder the origin away. The flag only gates stamping a *new* value from
+a token's `iss`. A natively-issued service token carries no provenance claim, so it is unaffected.
+The actor identity in a delegated exchange is carried separately by the `act` claim, not by
+provenance.
+
+The deny-list governs **derived** tokens, those whose provenance names the listed issuer. It never
+refuses a token that carries no provenance claim, even when that token's own `iss` is listed. Which
+issuers may call the registration topology **directly** is set by its `JWTProvider`'s
+`jwt.expected.issuer`; to refuse an issuer's tokens outright, leave it out of that list.
 
 Limits:
 
-- A token minted outside an exchange (for example a `KNOXTOKEN` mint by a user authenticated with
-  an SSO cookie) gets no new provenance. Once exchanged at a stamping topology its provenance is
-  that minting topology's issuer, so list that issuer in the deny-list too if such tokens must not
-  register a client.
+- A token minted outside an exchange gets no new provenance. A `KNOXTOKEN` mint by a user
+  authenticated with an SSO cookie, or with a bearer JWT that carries no provenance, issues a token
+  whose `iss` is the minting topology's issuer and which carries no provenance claim. Keep that
+  issuer out of the registration topology's `jwt.expected.issuer`, so the minted token cannot
+  register directly. Once exchanged at a stamping topology its provenance is the minting
+  topology's issuer, so list that issuer in the deny-list too if such tokens must not register a
+  client.
+- Provenance lives only in the JWT. Credentials that authenticate by token id (passcodes, API keys,
+  client secrets) are resolved from the token state store and do not carry it, even when the token
+  they stand for does. List in the deny-list the issuer of every topology that mints tokens for
+  callers authenticated with such credentials. A topology with unmanaged tokens
+  (`knox.token.exp.server-managed=false`) issues no passcode, so keeping a stamping exchange
+  topology's tokens unmanaged means its output never yields one.
 - The claim on a subject token is trusted as presented. An issuer the exchange topology trusts can
   set it itself, and a value it sets is carried forward in place of its own `iss`. Do not rely on
   denying an issuer that can mint arbitrary claims.

@@ -296,6 +296,7 @@ public class GatewayConfigImpl extends Configuration implements GatewayConfig {
 
   private static final String KNOX_TOKEN_PREFIX = GATEWAY_CONFIG_FILE_PREFIX + ".knox.token";
   private static final String TOKEN_STATE_SERVER_MANAGED = KNOX_TOKEN_PREFIX + ".exp.server-managed";
+  private static final String TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED = KNOX_TOKEN_PREFIX + ".exchange.provenance.claim.enabled";
   private static final String USERS_CAN_SEE_ALL_TOKENS = KNOX_TOKEN_PREFIX + ".management.users.can.see.all.tokens";
   private static final String SKIP_TOKEN_MIGRATION= KNOX_TOKEN_PREFIX + ".migration.skip";
   private static final String ARCHIVE_MIGRATED_TOKENS= KNOX_TOKEN_PREFIX + ".migration.archive.tokens";
@@ -1514,6 +1515,11 @@ public class GatewayConfigImpl extends Configuration implements GatewayConfig {
   @Override
   public int getMaximumNumberOfTokensPerUser() {
     return getInt(KNOX_TOKEN_USER_LIMIT, KNOX_TOKEN_USER_LIMIT_DEFAULT);
+  }
+
+  @Override
+  public boolean isTokenExchangeProvenanceClaimEnabled() {
+    return getBoolean(TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED, false);
   }
 
   @Override

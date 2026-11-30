@@ -20,13 +20,16 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import org.apache.knox.gateway.config.GatewayConfig;
 import org.apache.knox.gateway.provider.federation.TestFilterConfig;
+import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.knox.gateway.services.knoxidf.delegation.DelegationPolicyService;
 import org.apache.knox.gateway.services.knoxidf.delegation.PolicyCheckRequest;
 import org.apache.knox.gateway.services.knoxidf.delegation.PolicyDecision;
 import org.easymock.EasyMock;
 import org.junit.Test;
 
+import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletException;
 
 import java.util.Collections;
@@ -44,6 +47,7 @@ public class JWTFederationFilterDelegationConfigTest {
     assertFalse(filter.isDelegationEnforceRequestedAudienceRequired());
     assertFalse(filter.isDelegationEnforceRequestedAudienceMaxOne());
     assertFalse(filter.isTokenExchangeSameSubjectRequestedAudienceEnabled());
+    assertFalse(filter.isTokenExchangeProvenanceClaimEnabled());
   }
 
   @Test
@@ -148,5 +152,43 @@ public class JWTFederationFilterDelegationConfigTest {
 
     assertSame(decision, result);
     EasyMock.verify(mockService);
+  }
+
+  @Test
+  public void testProvenanceClaimFallsBackToGatewayLevelDefault() throws ServletException {
+    final JWTFederationFilter filter = new JWTFederationFilter();
+    filter.init(filterConfigWithGatewayProvenanceDefault(new Properties(), true));
+
+    assertTrue(filter.isTokenExchangeProvenanceClaimEnabled());
+  }
+
+  @Test
+  public void testProvenanceClaimTopologyParamOverridesGatewayLevelDefault() throws ServletException {
+    final Properties disabled = new Properties();
+    disabled.setProperty(JWTFederationFilter.TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED, "false");
+    final JWTFederationFilter disabledFilter = new JWTFederationFilter();
+    disabledFilter.init(filterConfigWithGatewayProvenanceDefault(disabled, true));
+    assertFalse(disabledFilter.isTokenExchangeProvenanceClaimEnabled());
+
+    final Properties enabled = new Properties();
+    enabled.setProperty(JWTFederationFilter.TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED, "true");
+    final JWTFederationFilter enabledFilter = new JWTFederationFilter();
+    enabledFilter.init(filterConfigWithGatewayProvenanceDefault(enabled, false));
+    assertTrue(enabledFilter.isTokenExchangeProvenanceClaimEnabled());
+  }
+
+  private static TestFilterConfig filterConfigWithGatewayProvenanceDefault(final Properties props, final boolean gatewayDefault) {
+    final GatewayConfig gatewayConfig = EasyMock.createNiceMock(GatewayConfig.class);
+    EasyMock.expect(gatewayConfig.isTokenExchangeProvenanceClaimEnabled()).andReturn(gatewayDefault).anyTimes();
+    final ServletContext context = EasyMock.createNiceMock(ServletContext.class);
+    EasyMock.expect(context.getAttribute(GatewayServices.GATEWAY_CLUSTER_ATTRIBUTE)).andReturn("jwt-test-topology").anyTimes();
+    EasyMock.expect(context.getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE)).andReturn(gatewayConfig).anyTimes();
+    EasyMock.replay(gatewayConfig, context);
+    return new TestFilterConfig(props) {
+      @Override
+      public ServletContext getServletContext() {
+        return context;
+      }
+    };
   }
 }

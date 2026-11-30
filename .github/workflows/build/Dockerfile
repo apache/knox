@@ -55,8 +55,6 @@ ADD .github/workflows/build/conf/topologies/knoxidf-token-same-subject-aud.xml /
 ADD .github/workflows/build/conf/topologies/knoxidf-token-passthrough.xml /knox-runtime/conf/topologies/knoxidf-token-passthrough.xml
 ADD .github/workflows/build/conf/topologies/knoxidf-token-exchange-only.xml /knox-runtime/conf/topologies/knoxidf-token-exchange-only.xml
 ADD .github/workflows/build/conf/topologies/knoxidf-token-provenance.xml /knox-runtime/conf/topologies/knoxidf-token-provenance.xml
-ADD .github/workflows/build/conf/topologies/knoxidf-token-delegation-required.xml /knox-runtime/conf/topologies/knoxidf-token-delegation-required.xml
-ADD .github/workflows/build/conf/topologies/knoxidf-token-delegation-required-other.xml /knox-runtime/conf/topologies/knoxidf-token-delegation-required-other.xml
 ADD .github/workflows/build/conf/topologies/knoxidf-provenance-denied.xml /knox-runtime/conf/topologies/knoxidf-provenance-denied.xml
 ADD .github/workflows/build/conf/topologies/knoxsso.xml /knox-runtime/conf/topologies/knoxsso.xml
 ADD .github/workflows/build/conf/topologies/knoxidf-sso.xml /knox-runtime/conf/topologies/knoxidf-sso.xml

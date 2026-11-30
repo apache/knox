@@ -966,6 +966,13 @@ public interface GatewayConfig {
   int getMaximumNumberOfTokensPerUser();
 
   /**
+   * @return true, if an RFC 8693 token exchange should stamp the knox_token_provenance claim on a subject
+   *         token that has none. This is the gateway-level default; the JWTProvider's
+   *         token.exchange.provenance.claim.enabled topology parameter overrides it.
+   */
+  boolean isTokenExchangeProvenanceClaimEnabled();
+
+  /**
    * @return the list of topologies that should be hidden on Knox homepage
    */
   Set<String> getHiddenTopologiesOnHomepage();

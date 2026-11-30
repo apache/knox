@@ -82,7 +82,7 @@ public class RegistrationResource extends ClientCredentialsResource {
     boolean anonymousRegistrationAllowed;
     boolean clientCallersDenied;
     boolean delegatedCallersDenied;
-    Set<String> deniedProvenanceIssuers;
+    Set<String> deniedProvenanceIssuers = Collections.emptySet();
     Set<String> loopbackHosts;
     Set<String> registerableScopes;
 
@@ -251,7 +251,7 @@ public class RegistrationResource extends ClientCredentialsResource {
         }
     }
 
-    // The inherited token endpoints authorize the user a delegated token acts for; refuse delegated callers.
+    // The inherited token endpoints authorize the user a delegated or laundered token acts for; refuse such callers.
 
     @Override
     @GET
@@ -318,14 +318,23 @@ public class RegistrationResource extends ClientCredentialsResource {
         return denied != null ? denied : super.disableTokens(tokenIds);
     }
 
-    // Returns the access_denied response, audited, when a delegated caller must be refused; null otherwise.
+    // Returns the access_denied response, audited, when a delegated caller or one whose token provenance is
+    // denied must be refused (the same checks /register applies); null otherwise.
     private Response delegatedTokenAccessDenied(final String event, final String verb) {
-        if (!delegatedCallerDenied()) {
+        final String reason;
+        final String description;
+        if (delegatedCallerDenied()) {
+            reason = "delegated_caller_denied";
+            description = "A delegated token cannot " + verb + " tokens.";
+        } else if (provenanceDenied()) {
+            reason = "provenance_denied";
+            description = "A token whose origin issuer is denied cannot " + verb + " tokens.";
+        } else {
             return null;
         }
         KnoxIDFAudit.audit(Action.AUTHORIZATION, KnoxIDFAudit.subjectLabel(SubjectUtils.getCurrentEffectivePrincipalName()),
-                ResourceType.PRINCIPAL, ActionOutcome.FAILURE, "event=" + event + " reason=delegated_caller_denied");
-        return error("access_denied", "A delegated token cannot " + verb + " tokens.");
+                ResourceType.PRINCIPAL, ActionOutcome.FAILURE, "event=" + event + " reason=" + reason);
+        return error("access_denied", description);
     }
 
     /**
@@ -362,7 +371,9 @@ public class RegistrationResource extends ClientCredentialsResource {
     /**
      * @return {@code true} when the caller's token carries a knox_token_provenance claim (its exchange
      * origin issuer) in the configured denied list -- blocking a login token laundered through a
-     * same-subject exchange into a registration-capable credential.
+     * same-subject exchange into a registration-capable credential (client registration, or listing,
+     * revoking, enabling or disabling tokens). A token without the claim is never refused here, even if
+     * its own iss is in the list: which issuers may call this topology directly is jwt.expected.issuer's job.
      */
     boolean provenanceDenied() {
         if (deniedProvenanceIssuers.isEmpty()) {

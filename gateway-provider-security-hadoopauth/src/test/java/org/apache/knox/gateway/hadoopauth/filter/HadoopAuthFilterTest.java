@@ -605,7 +605,6 @@ public class HadoopAuthFilterTest {
       expect(filterConfig.getInitParameter(RequestAudienceValidatorService.REQUEST_AUDIENCE_VALIDATOR_PARAM)).andReturn(null).anyTimes();
       expect(filterConfig.getInitParameter(JWTFederationFilter.ALLOWED_GRANT_TYPES)).andReturn(null).anyTimes();
       expect(filterConfig.getInitParameter(JWTFederationFilter.ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN)).andReturn(null).anyTimes();
-      expect(filterConfig.getInitParameter(JWTFederationFilter.TOKEN_EXCHANGE_DELEGATION_REQUIRED_ISSUERS)).andReturn(null).anyTimes();
       expect(filterConfig.getInitParameter(JWTFederationFilter.TOKEN_EXCHANGE_PROVENANCE_CLAIM_ENABLED)).andReturn(null).anyTimes();
     }
 
@@ -614,6 +613,7 @@ public class HadoopAuthFilterTest {
     expect(servletContext.getAttribute("signer.secret.provider.object")).andReturn(null).atLeastOnce();
     if (isJwtSupported) {
       expect(servletContext.getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE)).andReturn(null).anyTimes();
+      expect(servletContext.getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE)).andReturn(null).anyTimes();
     }
     expect(filterConfig.getServletContext()).andReturn(servletContext).atLeastOnce();
     servletContext.setAttribute(ContextAttributes.IMPERSONATION_ENABLED_ATTRIBUTE, Boolean.TRUE);

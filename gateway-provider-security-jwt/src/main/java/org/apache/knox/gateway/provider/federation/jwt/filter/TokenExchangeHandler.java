@@ -155,8 +155,7 @@ class TokenExchangeHandler {
       // issuer. A value already on the subject_token is always carried forward, whatever this topology's
       // stamping flag, so a re-exchange elsewhere cannot launder it away; only stamping a new value from
       // the subject_token's iss is gated by the flag (default off). Same rule for same-subject and delegation.
-      final String inheritedProvenance = subjectToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM);
-      String provenanceIssuer = inheritedProvenance;
+      String provenanceIssuer = subjectToken.getClaim(CommonTokenConstants.TOKEN_EXCHANGE_PROVENANCE_CLAIM);
       if (StringUtils.isBlank(provenanceIssuer) && filter.isTokenExchangeProvenanceClaimEnabled()) {
         provenanceIssuer = subjectToken.getIssuer();
       }
@@ -189,23 +188,6 @@ class TokenExchangeHandler {
         actorToken = outcome.actorToken;
         conveyRequestedAudiences = outcome.conveyRequestedAudiences;
       } else {
-        // A same-subject exchange normalizes the issuer and audience of the output to this topology's own
-        // values. For issuers configured as delegation-required, refuse it here so such a token can only be
-        // exchanged on-behalf-of (carrying an act claim a downstream resource can reject); see
-        // JWTFederationFilter.TOKEN_EXCHANGE_DELEGATION_REQUIRED_ISSUERS. The inherited provenance is
-        // checked too, so a token already laundered once (iss normalized away) is still recognized.
-        if (filter.isDelegationRequiredForIssuer(subjectToken.getIssuer())
-            || filter.isDelegationRequiredForIssuer(inheritedProvenance)) {
-          final ActorIdentity deniedActor = ActorIdentity.fromJwt(subjectToken);
-          final Set<String> deniedAudiences = distinctNonBlankValues(requestedAudiences);
-          final List<Map<String, Object>> deniedActChain = TokenUtils.extractActorChain(subjectToken);
-          auditing.denied(deniedActor, subjectToken, null,
-              "same_subject_exchange_requires_delegation", deniedAudiences, deniedActChain);
-          filter.handleValidationError(request, response, HttpServletResponse.SC_BAD_REQUEST,
-              "invalid_request",
-              "A same-subject exchange is not permitted for this subject token's issuer or provenance; delegation is required");
-          return;
-        }
         // Same-subject exchange. The subject is its own actor, so deriveActorIdentity(subjectToken)
         // yields a consistent audit resourceName and actor_authority/actor_id, mirroring the
         // delegation branch. act_chain_depth reports the delegation history the subject_token already

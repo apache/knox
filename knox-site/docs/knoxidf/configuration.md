@@ -66,7 +66,7 @@ is delivered to the token layer as `knox.token.ttl`. This lets you set any
 | `knoxidf.client.registration.anonymous.allowed` | `false` | When `true`, [dynamic client registration](security.md#dynamic-client-registration) accepts anonymous callers. Secure by default. |
 | `knoxidf.client.registration.client.callers.denied` | `true` | When `true`, [dynamic client registration](security.md#dynamic-client-registration) rejects a caller that is itself a registered client. Secure by default. |
 | `knoxidf.client.registration.delegated.callers.denied` | `true` | When `true`, [dynamic client registration](security.md#dynamic-client-registration) and the `/client` token listing, revoke, enable and disable endpoints reject a caller whose token carries an RFC 8693 actor chain (`act` claim). Secure by default. |
-| `knoxidf.client.registration.denied.provenance.issuers` | *(empty)* | Comma-separated list of origin issuers whose laundered tokens may not register a client. [Dynamic client registration](security.md#dynamic-client-registration) rejects a caller whose `knox_token_provenance` claim (stamped by an upstream exchange with `token.exchange.provenance.claim.enabled`, then carried forward) is in this list. Empty (the default) => no provenance is denied. |
+| `knoxidf.client.registration.denied.provenance.issuers` | *(empty)* | Comma-separated list of origin issuers whose laundered tokens may not register a client nor use the other `/client` token endpoints. [Dynamic client registration](security.md#dynamic-client-registration) rejects a caller whose `knox_token_provenance` claim (stamped by an upstream exchange with `token.exchange.provenance.claim.enabled`, then carried forward) is in this list. A token without the claim is never refused, whatever its `iss`; use `jwt.expected.issuer` to refuse an issuer outright. Empty (the default) => no provenance is denied. |
 | `knoxidf.registration.allowed.scopes` | OIDC-standard set | Comma-separated server-side whitelist of scopes a client may put in its `allowed_scopes` at [registration](security.md#registerable-scope-whitelist). An explicit value is **authoritative** (replaces the default). `openid` is always registerable. Blank/unset ⇒ `openid,profile,email,address,phone,offline_access`. |
 | `knoxidf.custom.loopback.hosts` | (none) | Comma-separated **additional** hostnames treated as loopback when validating a registered `redirect_uri`, permitting plain `http://` for those hosts (per RFC 8252). These are added to — they do not replace — the built-in `localhost`, `127.0.0.1`, and `::1`. |
 | `token.exchange.topology.name` | (none) | Name of the token-exchange topology (fronted by `JWTProvider`) to which the `token_endpoint` and `userinfo_endpoint` are redirected in discovery. See the [two-topology model](getting_started.md#3-deploy-the-knoxidf-topologies). |
@@ -243,8 +243,7 @@ the token-exchange topology.
 | `delegation.enforce.requested.audience.required` | `false` | For a delegated exchange, require at least one distinct requested `resource`/`audience`, else `invalid_request`. |
 | `delegation.enforce.requested.audience.max.one` | `false` | For a delegated exchange, allow at most one distinct combined requested `resource`/`audience`, else `invalid_request`. Combine with the previous flag for an "exactly one audience" rule. |
 | `token.exchange.same.subject.requested.audience.enabled` | `false` | For a **same-subject** exchange, whether a requested audience is honored. When `false`, requested audiences are silently dropped; when `true`, each is validated against the subject token's own `aud` (else `400 invalid_target`). |
-| `token.exchange.delegation.required.issuers` | *(empty)* | Comma-separated list of issuers for which a **same-subject** exchange is refused (`400 invalid_request`), so a token from one of these issuers (matched against its `iss` and its inherited `knox_token_provenance` claim) can only be exchanged on-behalf-of (carrying an `act` claim a downstream resource can reject). Prevents laundering a login token into one indistinguishable from a natively-issued service token. Empty (the default) => no issuer is restricted. |
-| `token.exchange.provenance.claim.enabled` | `false` | When `true`, an exchange of a subject token without a `knox_token_provenance` claim stamps its issuer into the minted token as that sticky, single-valued claim. A claim already present is carried forward verbatim regardless of this flag. A downstream sink (e.g. client registration) can then refuse a token whose provenance is a login issuer. Secure, off by default. |
+| `token.exchange.provenance.claim.enabled` | `false` | When `true`, an exchange of a subject token without a `knox_token_provenance` claim stamps its issuer into the minted token as that sticky, single-valued claim. A claim already present is carried forward verbatim regardless of this flag. A downstream sink (e.g. client registration) can then refuse a token whose provenance is a login issuer. When unset, the gateway-site `gateway.knox.token.exchange.provenance.claim.enabled` applies. Secure, off by default. |
 
 ### `KNOXTOKEN` service parameter
 
@@ -374,6 +373,12 @@ properties; they validate `tokenTtlSec` at policy-authoring time.
 | `gateway.delegation.service.list.max.per.authority` | `10000` | Maximum policies returned when listing is filtered by `actorAuthority`. |
 | `knox.delegation.min.token.ttl.sec` | `60` | Lower bound (seconds) for a policy's `tokenTtlSec`. Set as an init-param on the `KNOXIDF_ADMIN` delegation-policies resource. |
 | `knox.delegation.max.token.ttl.sec` | `86400` | Upper bound (seconds) for a policy's `tokenTtlSec`. Must be ≥ the min bound, and the `gateway.delegation.service.token.ttl.sec` default must fall within `[min, max]`, else the admin resource fails fast at startup. |
+
+### Token exchange provenance
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `gateway.knox.token.exchange.provenance.claim.enabled` | `false` | Gateway-wide default for the `JWTProvider` parameter `token.exchange.provenance.claim.enabled`: whether a token exchange stamps the subject's origin issuer as the `knox_token_provenance` claim. A topology that sets the parameter overrides it. See [Refusing laundered login tokens by provenance](security.md#refusing-laundered-login-tokens-by-provenance). |
 
 ### Federated OP back-channel
 
