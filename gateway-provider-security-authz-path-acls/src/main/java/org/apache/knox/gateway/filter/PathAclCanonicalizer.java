@@ -26,10 +26,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class PathAclCanonicalizer {
+  /* Marks the end of the scheme; the path starts at the first '/' after it. */
   private static final String SCHEME_SEPARATOR = "://";
+  /* Produced by the decoder for invalid UTF-8; its presence rejects the path. */
   private static final char REPLACEMENT_CHARACTER = '\uFFFD';
+  /* A ';' matrix parameter up to the next '/', e.g. ";x=1" in "/a;x=1/b"; stripped from each segment. */
   private static final Pattern PARAMETER = Pattern.compile(";[^/]*");
+  /* An encoded ';' anywhere in the raw path; rejected because backends disagree on whether it starts a parameter. */
   private static final Pattern ENCODED_SEMICOLON = Pattern.compile("%3[Bb]");
+  /* An encoded '/' or '\', or a raw '\', inside a parameter; rejected because it changes the path depending on
+     whether a backend strips parameters before or after decoding. */
   private static final Pattern AMBIGUOUS_PARAMETER_CHAR = Pattern.compile("%2[Ff]|%5[Cc]|\\\\");
 
   private PathAclCanonicalizer() {
