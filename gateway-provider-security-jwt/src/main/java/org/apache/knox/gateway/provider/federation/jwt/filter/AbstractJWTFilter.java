@@ -400,6 +400,19 @@ public abstract class AbstractJWTFilter implements Filter {
     return createSubjectFromTokenData(principal, claimvalue, null, actorChain);
   }
 
+  /**
+   * @return true when the server-managed metadata of the given token marks it as OAuth client
+   *     credentials issued by the CLIENTID service; false when it is any other token (e.g. an API key)
+   *     or there is no server-managed state for it
+   */
+  protected boolean isClientIdToken(final String tokenId) throws UnknownTokenException {
+    if (tokenStateService == null || StringUtils.isBlank(tokenId)) {
+      return false;
+    }
+    final TokenMetadata metadata = tokenStateService.getTokenMetadata(tokenId);
+    return metadata != null && metadata.isClientId();
+  }
+
   public Subject createSubjectFromTokenIdentifier(final String tokenId) throws UnknownTokenException {
     TokenMetadata metadata = tokenStateService.getTokenMetadata(tokenId);
     if (metadata != null) {
