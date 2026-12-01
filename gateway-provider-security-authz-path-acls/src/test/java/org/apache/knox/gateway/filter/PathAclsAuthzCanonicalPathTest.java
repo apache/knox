@@ -40,6 +40,8 @@ import static org.junit.Assert.assertTrue;
 public class PathAclsAuthzCanonicalPathTest {
   private static final String SVC = "https://localhost:8443/gateway/z/svc/";
   private static final String ADMIN_API = "https://localhost:8443/gateway/t/knoxidf/admin/v1/";
+  private static final String DATANODE = "https://localhost:8443/gateway/sandbox/datanode/";
+  private static final String DATANODE_RULE = "datanode_rule.path.acl";
 
   private static final String BROAD_RULE = "testsvc_broad.path.acl";
   private static final String ADMIN_RULE = "testsvc_admin.path.acl";
@@ -109,6 +111,38 @@ public class PathAclsAuthzCanonicalPathTest {
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "admin/op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "%61dmin/op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/op", "guest"));
+  }
+
+  @Test
+  public void testUrlValuedQueryParametersDoNotAffectPathMatching() throws Exception {
+    final String page = DATANODE + "datanode.html";
+    final Map<String, String> subtree = new LinkedHashMap<>();
+    subtree.put(DATANODE_RULE, "*://*:*/**/datanode/**;*;*;*");
+    final Map<String, String> exact = new LinkedHashMap<>();
+    exact.put(DATANODE_RULE, "*://*:*/**/datanode/datanode.html;*;*;*");
+    for (Map<String, String> rules : List.of(subtree, exact)) {
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http%3A%2F%2Flocalhost%3A9864/foo/bar&param=123", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http://localhost:9864/foo/bar&param=123", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http%3A%2F%2Flocalhost%3A9864%2F..%2F..%2Fadmin", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http%3A%2F%2Flocalhost%3A9864/../../admin;x=1", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=a%253Bb%252F%255C&param=%3B", "guest"));
+      assertFalse(isGranted("DATANODE", "AND", rules, page + "%3Bx?host=http%3A%2F%2Flocalhost%3A9864/foo/bar", "guest"));
+    }
+  }
+
+  @Test
+  public void testQueryStringCannotMakeAPathMatchARule() throws Exception {
+    final Map<String, String> allowOnly = new LinkedHashMap<>();
+    allowOnly.put(DATANODE_RULE, "*://*:*/**/datanode/**;*;*;*");
+    assertFalse(isGranted("DATANODE", "AND", allowOnly, SVC + "admin/op?host=" + DATANODE + "datanode.html", "guest"));
+    assertFalse(isGranted("DATANODE", "AND", allowOnly, SVC + "admin/op?next=/datanode/datanode.html", "guest"));
+
+    for (Map<String, String> rules : bothOrders(BROAD_RULE, "*://*:*/**;*;*;*", ADMIN_RULE, "*://*:*/**/admin/**;sam;*;*")) {
+      assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?next=/admin/op", "guest"));
+      assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?next=http%3A%2F%2Fh%3A1%2Fadmin%2Fop", "guest"));
+      assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "admin/op?next=/public/op", "guest"));
+      assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "admin/op?next=/public/op", "sam"));
+    }
   }
 
   @Test
