@@ -17,7 +17,17 @@
 package org.apache.knox.gateway.service.knoxidf;
 
 import static org.apache.knox.gateway.security.CommonTokenConstants.CLIENT_SECRET;
+import static org.apache.knox.gateway.security.CommonTokenConstants.GRANT_TYPE;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.AUTH_CODE;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_AUTH_METHOD;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_ID;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CODE;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CODE_CHALLENGE;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.REFRESH_TOKEN;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.TOKEN_ENDPOINT_AUTH_NONE;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
 
 import java.nio.charset.StandardCharsets;
@@ -41,6 +51,7 @@ import org.junit.Test;
  * the JWTFederationFilter Bearer path forwards a request here without checking {@code client_secret},
  * so a stolen refresh token could otherwise be redeemed (and rotated) by anyone. This mirrors the
  * client-authentication the authorization_code grant already performs.
+ * A public (PKCE-only) client's chain is the exception and may omit the secret.
  */
 public class TokenResourceRefreshTokenClientAuthTest {
 
@@ -54,6 +65,8 @@ public class TokenResourceRefreshTokenClientAuthTest {
   private TokenMAC tokenMAC;
   private TokenStateService tokenStateService;
   private TokenMetadata refreshTokenMetadata;
+  private TokenMetadata publicRefreshTokenMetadata;
+  private TokenMetadata confidentialRefreshTokenMetadata;
 
   /** Exposes injection of the inherited (protected) token-state service, MAC and request. */
   static final class TestableTokenResource extends TokenResource {
@@ -76,11 +89,9 @@ public class TokenResourceRefreshTokenClientAuthTest {
     final String storedPasscodeHash = tokenMAC.hash(CLIENT, ISSUE_TIME, USER_NAME, RAW_PASSCODE);
 
     // The refresh token's own metadata: a valid, enabled REFRESH_TOKEN bound to CLIENT.
-    refreshTokenMetadata = EasyMock.createNiceMock(TokenMetadata.class);
-    EasyMock.expect(refreshTokenMetadata.getType()).andReturn(TokenMetadataType.REFRESH_TOKEN.name()).anyTimes();
-    EasyMock.expect(refreshTokenMetadata.isEnabled()).andReturn(true).anyTimes();
-    EasyMock.expect(refreshTokenMetadata.getMetadata(CLIENT_ID)).andReturn(CLIENT).anyTimes();
-    EasyMock.replay(refreshTokenMetadata);
+    refreshTokenMetadata = refreshTokenMetadata(null);
+    publicRefreshTokenMetadata = refreshTokenMetadata(TOKEN_ENDPOINT_AUTH_NONE);
+    confidentialRefreshTokenMetadata = refreshTokenMetadata(TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST);
 
     // The client's registration metadata, used to authenticate the presented client_secret.
     final TokenMetadata clientMetadata = EasyMock.createNiceMock(TokenMetadata.class);
@@ -94,6 +105,16 @@ public class TokenResourceRefreshTokenClientAuthTest {
     EasyMock.expect(tokenStateService.getTokenMetadata(CLIENT)).andReturn(clientMetadata).anyTimes();
     EasyMock.expect(tokenStateService.getTokenIssueTime(CLIENT)).andReturn(ISSUE_TIME).anyTimes();
     EasyMock.replay(tokenStateService);
+  }
+
+  private static TokenMetadata refreshTokenMetadata(final String clientAuthMethod) {
+    final TokenMetadata metadata = EasyMock.createNiceMock(TokenMetadata.class);
+    EasyMock.expect(metadata.getType()).andReturn(TokenMetadataType.REFRESH_TOKEN.name()).anyTimes();
+    EasyMock.expect(metadata.isEnabled()).andReturn(true).anyTimes();
+    EasyMock.expect(metadata.getMetadata(CLIENT_ID)).andReturn(CLIENT).anyTimes();
+    EasyMock.expect(metadata.getMetadata(CLIENT_AUTH_METHOD)).andReturn(clientAuthMethod).anyTimes();
+    EasyMock.replay(metadata);
+    return metadata;
   }
 
   private TestableTokenResource resourceWithClientSecret(final String clientSecret) {
@@ -116,8 +137,92 @@ public class TokenResourceRefreshTokenClientAuthTest {
 
   @Test
   public void testMissingClientSecretIsRejected() {
+    // No recorded client-authentication method (issued before it was recorded): the secret is required.
     final TestableTokenResource resource = resourceWithClientSecret(null);
     assertRejected(resource);
+  }
+
+  @Test
+  public void testConfidentialChainWithoutClientSecretIsRejected() {
+    final TestableTokenResource resource = resourceWithClientSecret(null);
+    assertRejected(resource, confidentialRefreshTokenMetadata);
+  }
+
+  @Test
+  public void testPublicChainRefreshesWithoutClientSecret() throws Exception {
+    final TestableTokenResource resource = resourceWithClientSecret(null);
+    resource.validateRefreshTokenGrant(REFRESH_TOKEN_PARAM, REFRESH_TOKEN_ID, publicRefreshTokenMetadata);
+  }
+
+  @Test
+  public void testPublicChainRejectsWrongClientSecret() {
+    final TestableTokenResource resource = resourceWithClientSecret(wireSecret(CLIENT, "not-the-real-passcode"));
+    assertRejected(resource, publicRefreshTokenMetadata);
+  }
+
+  @Test
+  public void testPublicChainStillRequiresMatchingClientId() {
+    final HttpServletRequest req = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(req.getParameter(CLIENT_ID)).andReturn("some-other-client").anyTimes();
+    EasyMock.replay(req);
+    final TestableTokenResource resource = new TestableTokenResource();
+    resource.inject(tokenStateService, tokenMAC, req);
+    assertRejected(resource, publicRefreshTokenMetadata);
+  }
+
+  @Test
+  public void testPkceRedemptionWithoutClientSecretStartsPublicChain() {
+    assertEquals(TOKEN_ENDPOINT_AUTH_NONE, authCodeResource("challenge", null).resolveClientAuthMethod());
+  }
+
+  @Test
+  public void testPkceRedemptionWithClientSecretStartsConfidentialChain() {
+    assertEquals(TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST,
+        authCodeResource("challenge", wireSecret(CLIENT, RAW_PASSCODE)).resolveClientAuthMethod());
+  }
+
+  @Test
+  public void testClientSecretRedemptionStartsConfidentialChain() {
+    assertEquals(TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST,
+        authCodeResource(null, wireSecret(CLIENT, RAW_PASSCODE)).resolveClientAuthMethod());
+  }
+
+  @Test
+  public void testRefreshGrantCarriesClientAuthMethodForward() {
+    final HttpServletRequest req = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(req.getParameter(GRANT_TYPE)).andReturn(REFRESH_TOKEN).anyTimes();
+    EasyMock.expect(req.getAttribute(TokenResource.CLIENT_AUTH_METHOD_ATTR)).andReturn(TOKEN_ENDPOINT_AUTH_NONE).anyTimes();
+    EasyMock.replay(req);
+    final TestableTokenResource resource = new TestableTokenResource();
+    resource.inject(tokenStateService, tokenMAC, req);
+    assertEquals(TOKEN_ENDPOINT_AUTH_NONE, resource.resolveClientAuthMethod());
+  }
+
+  @Test
+  public void testLegacyRefreshGrantRecordsNoClientAuthMethod() {
+    final HttpServletRequest req = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(req.getParameter(GRANT_TYPE)).andReturn(REFRESH_TOKEN).anyTimes();
+    EasyMock.replay(req);
+    final TestableTokenResource resource = new TestableTokenResource();
+    resource.inject(tokenStateService, tokenMAC, req);
+    assertNull(resource.resolveClientAuthMethod());
+  }
+
+  private TestableTokenResource authCodeResource(final String codeChallenge, final String clientSecret) {
+    final TokenMetadata authCodeMetadata = EasyMock.createNiceMock(TokenMetadata.class);
+    EasyMock.expect(authCodeMetadata.getMetadata(CODE_CHALLENGE)).andReturn(codeChallenge).anyTimes();
+    EasyMock.replay(authCodeMetadata);
+
+    final HttpServletRequest req = EasyMock.createNiceMock(HttpServletRequest.class);
+    EasyMock.expect(req.getParameter(GRANT_TYPE)).andReturn(AUTH_CODE).anyTimes();
+    EasyMock.expect(req.getParameter(CODE)).andReturn("the-auth-code").anyTimes();
+    EasyMock.expect(req.getParameter(CLIENT_SECRET)).andReturn(clientSecret).anyTimes();
+    EasyMock.expect(req.getAttribute(TokenResource.AUTH_CODE_METADATA_ATTR)).andReturn(authCodeMetadata).anyTimes();
+    EasyMock.replay(req);
+
+    final TestableTokenResource resource = new TestableTokenResource();
+    resource.inject(tokenStateService, tokenMAC, req);
+    return resource;
   }
 
   @Test
@@ -134,8 +239,12 @@ public class TokenResourceRefreshTokenClientAuthTest {
   }
 
   private void assertRejected(final TestableTokenResource resource) {
+    assertRejected(resource, refreshTokenMetadata);
+  }
+
+  private void assertRejected(final TestableTokenResource resource, final TokenMetadata metadata) {
     try {
-      resource.validateRefreshTokenGrant(REFRESH_TOKEN_PARAM, REFRESH_TOKEN_ID, refreshTokenMetadata);
+      resource.validateRefreshTokenGrant(REFRESH_TOKEN_PARAM, REFRESH_TOKEN_ID, metadata);
       fail("Refresh grant must reject a request that does not authenticate the client.");
     } catch (RefreshTokenValidationError expected) {
       // expected: client authentication failed

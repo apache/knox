@@ -64,6 +64,11 @@ public interface KnoxIDFConstants {
     String PKCE_METHOD_S256 = "S256";
     String PKCE_METHOD_PLAIN = "plain";
 
+    // RFC 8414 token endpoint auth methods, and the refresh-token metadata key recording one.
+    String TOKEN_ENDPOINT_AUTH_NONE = "none";
+    String TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST = "client_secret_post";
+    String CLIENT_AUTH_METHOD = "client_auth_method";
+
     String TOKEN_ID_ATTRIBUTE = "X-Token-Id";
     String TOKEN_ISS_ATTRIBUTE = "X-Token-Iss";
     String SCOPE_ATTRIBUTE = "X-Token-Scope";

@@ -71,6 +71,7 @@ import static org.apache.knox.gateway.security.CommonTokenConstants.CLIENT_SECRE
 import static org.apache.knox.gateway.security.CommonTokenConstants.GRANT_TYPE;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.AUTH_CODE;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.BASE_RESOURCE_PATH;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_AUTH_METHOD;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CLIENT_ID;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CODE;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.CODE_CHALLENGE;
@@ -86,6 +87,8 @@ import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.REFRESH_TOKE
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.REFRESH_TOKEN_TTL;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.REFRESH_TOKEN_TTL_DEFAULT;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.SCOPE;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST;
+import static org.apache.knox.gateway.util.knoxidf.KnoxIDFConstants.TOKEN_ENDPOINT_AUTH_NONE;
 import static org.apache.knox.gateway.util.knoxidf.KnoxIDFUtils.error;
 
 @Path(TokenResource.RESOURCE_PATH)
@@ -101,7 +104,7 @@ public class TokenResource extends PasscodeTokenResourceBase {
     // issuance steps (buildUserContext/addArbitraryTokenMetadata/buildResponseMap) can no longer
     // re-read it from the store; they read this request attribute instead. This resource is a
     // singleton, but the @Context request is a per-request proxy, so the attribute is request-scoped.
-    private static final String AUTH_CODE_METADATA_ATTR = "knoxidf.authCode.metadata";
+    static final String AUTH_CODE_METADATA_ATTR = "knoxidf.authCode.metadata";
 
     // Per-request stash for the federated identity id of the current grant. On the authorization_code
     // grant it is read from the auth-code metadata; on the refresh_token grant it is restored from the
@@ -109,6 +112,10 @@ public class TokenResource extends PasscodeTokenResourceBase {
     // emitting federated profile claims, and lets the rotated refresh token carry the id forward, so
     // federated claims survive an arbitrary number of refresh rotations.
     private static final String FEDERATED_IDENTITY_ID_ATTR = "knoxidf.federatedIdentityId";
+
+    // Per-request stash for the presented refresh token's client-authentication method, so the rotated
+    // refresh token carries it forward.
+    static final String CLIENT_AUTH_METHOD_ATTR = "knoxidf.clientAuthMethod";
 
     // Per-request flag set when the user params lookup failed and the token was issued without them,
     // so the grant's audit entry can record it.
@@ -344,6 +351,11 @@ public class TokenResource extends PasscodeTokenResourceBase {
                 request.setAttribute(FEDERATED_IDENTITY_ID_ATTR, federatedIdentityId);
             }
 
+            final String clientAuthMethod = refreshTokenMetadata.getMetadata(CLIENT_AUTH_METHOD);
+            if (StringUtils.isNotBlank(clientAuthMethod)) {
+                request.setAttribute(CLIENT_AUTH_METHOD_ATTR, clientAuthMethod);
+            }
+
             // Build new tokens
             final UserContext userContext = new UserContext(userName, null, userParams);
             final TokenResponseContext resp = getTokenResponse(userContext);
@@ -406,9 +418,15 @@ public class TokenResource extends PasscodeTokenResourceBase {
         // (see validateAuthCode), the refresh_token grant must independently prove client identity:
         // the JWTFederationFilter Bearer path forwards a request to this endpoint without checking
         // client_secret, so matching client_id alone would let anyone holding a stolen refresh token
-        // redeem and rotate it. KnoxIDF issues every registered client a client_secret, so a
-        // constant-time client_secret check against the stored passcode is required here.
-        if (!isValidClientSecret(clientId, getRequestParam(CLIENT_SECRET))) {
+        // of a confidential client redeem and rotate it. A public client (code redeemed with PKCE and
+        // no client_secret) has no secret, so its chain may omit it. The method comes from the stored
+        // metadata, never the request, so a confidential chain cannot be downgraded.
+        final String clientSecret = getRequestParam(CLIENT_SECRET);
+        if (StringUtils.isBlank(clientSecret)
+                && TOKEN_ENDPOINT_AUTH_NONE.equals(refreshTokenMetadata.getMetadata(CLIENT_AUTH_METHOD))) {
+            return;
+        }
+        if (!isValidClientSecret(clientId, clientSecret)) {
             throw new RefreshTokenValidationError("Invalid grant: client authentication failed");
         }
     }
@@ -485,6 +503,24 @@ public class TokenResource extends PasscodeTokenResourceBase {
             }
         }
         final Object cached = request.getAttribute(FEDERATED_IDENTITY_ID_ATTR);
+        return cached == null ? null : cached.toString();
+    }
+
+    // The client-authentication method recorded on the issued refresh token: on the authorization_code
+    // grant, none for PKCE without client_secret, else client_secret_post; on the refresh_token grant,
+    // the presented token's (null if issued before it was recorded). Package-private for testability.
+    String resolveClientAuthMethod() {
+        if (isAuthCodeFlow()) {
+            try {
+                final boolean pkce = StringUtils.isNotBlank(getAuthCodeMetadata().getMetadata(CODE_CHALLENGE));
+                return pkce && StringUtils.isBlank(getRequestParam(CLIENT_SECRET))
+                        ? TOKEN_ENDPOINT_AUTH_NONE : TOKEN_ENDPOINT_AUTH_CLIENT_SECRET_POST;
+            } catch (UnknownTokenException e) {
+                //this should not happen as we have just validated the auth code
+                throw new RuntimeException(e);
+            }
+        }
+        final Object cached = request.getAttribute(CLIENT_AUTH_METHOD_ATTR);
         return cached == null ? null : cached.toString();
     }
 
@@ -717,6 +753,10 @@ public class TokenResource extends PasscodeTokenResourceBase {
             final String federatedIdentityId = resolveFederatedIdentityId();
             if (StringUtils.isNotBlank(federatedIdentityId)) {
                 metadata.add(FEDERATED_IDENTITY_ID, federatedIdentityId);
+            }
+            final String clientAuthMethod = resolveClientAuthMethod();
+            if (StringUtils.isNotBlank(clientAuthMethod)) {
+                metadata.add(CLIENT_AUTH_METHOD, clientAuthMethod);
             }
             tokenStateService.addMetadata(tokenId, metadata);
         }
