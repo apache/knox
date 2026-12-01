@@ -87,6 +87,7 @@ final class JwtRequestAuditing {
   static final class AudienceCheck {
     /** A comparison the check could not make, for the skipped field. */
     static final String SKIPPED_DEST_SERVICE_NAME = "dest_service_name";
+    static final String SKIPPED_ACT_SUB_SOURCE_MATCH = "act_sub_source_match";
 
     String destPath;
     String destUrl;

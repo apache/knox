@@ -1,0 +1,300 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.knox.gateway.provider.federation.jwt.filter;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import jakarta.servlet.ServletException;
+
+import org.apache.knox.gateway.audit.api.Auditor;
+import org.apache.knox.gateway.services.security.token.impl.JWT;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+
+import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.actorChain;
+import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.delegationTokenWithActClaim;
+import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.filterConfig;
+import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.nonDelegationToken;
+import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.requestWithHeaders;
+
+/**
+ * Skipping the actor-subject comparison for a request that arrived through an ingress gateway,
+ * whose source identity is the gateway's own rather than the calling workload's.
+ */
+public class K8sIngressSourceIdentityTest {
+
+  private static final String SPIFFE_HEADER = "x-dest-spiffe-id";
+  private static final String SOURCE_SPIFFE_HEADER = "x-source-spiffe-id";
+  private static final String DEST_SPIFFE_VALUE = "spiffe://td/ns/ns/sa/dest-sa";
+  private static final String INGRESS = "spiffe://td/ns/istio-ingress/sa/gateway";
+  private static final String OTHER_INGRESS = "spiffe://td/ns/other-ingress/sa/other-gateway";
+  private static final String AUD = "https://svc.ns";
+  private static final String OTHER_AUD = "https://svc.other-ns";
+  private static final String ACTOR_SUB = "system:serviceaccount:ns:some-caller";
+
+  private Auditor originalAuditor;
+  private RecordingAuditor auditor;
+
+  @Before
+  public void setUp() {
+    originalAuditor = JwtRequestAuditing.auditor;
+    auditor = new RecordingAuditor();
+    JwtRequestAuditing.auditor = auditor;
+  }
+
+  @After
+  public void tearDown() {
+    JwtRequestAuditing.auditor = originalAuditor;
+  }
+
+  private static K8sDestinationAudienceValidator init(final Map<String, String> params) throws Exception {
+    final K8sDestinationAudienceValidator validator = new K8sDestinationAudienceValidator();
+    validator.init(filterConfig(params));
+    return validator;
+  }
+
+  /** The actor-subject check on, and the exemption configured as asked. */
+  private static Map<String, String> params(final boolean exempt, final String ingressIds) {
+    final Map<String, String> params = new LinkedHashMap<>();
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM, "true");
+    if (ingressIds != null) {
+      params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, ingressIds);
+    }
+    if (exempt) {
+      params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, "true");
+    }
+    return params;
+  }
+
+  private static Map<String, String> headers(final String sourceSpiffeId) {
+    final Map<String, String> headers = new HashMap<>();
+    headers.put(SPIFFE_HEADER, DEST_SPIFFE_VALUE);
+    if (sourceSpiffeId != null) {
+      headers.put(SOURCE_SPIFFE_HEADER, sourceSpiffeId);
+    }
+    return headers;
+  }
+
+  /** A delegation token whose actor does not match any source identity used here. */
+  private static JWT mismatchingActorToken(final String audience) {
+    return delegationTokenWithActClaim(actorChain(ACTOR_SUB), audience);
+  }
+
+  private static AudienceValidationResult validate(final Map<String, String> params,
+      final String sourceSpiffeId, final JWT token) throws Exception {
+    return init(params).validate(requestWithHeaders(headers(sourceSpiffeId)), token, null);
+  }
+
+  // ---- the comparison is skipped for a configured ingress identity ----
+
+  @Test
+  public void testActorSubjectCheckIsSkippedForAConfiguredIngressSource() throws Exception {
+    assertTrue(validate(params(true, INGRESS), INGRESS, mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testActorSubjectCheckStillRunsForANonIngressSource() throws Exception {
+    final AudienceValidationResult result =
+        validate(params(true, INGRESS), "spiffe://td/ns/ns/sa/caller-sa", mismatchingActorToken(AUD));
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("does not match source SPIFFE id service account"));
+  }
+
+  @Test
+  public void testActorSubjectCheckIsNotSkippedWhenTheExemptionIsOff() throws Exception {
+    assertFalse(validate(params(false, INGRESS), INGRESS, mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testAnyOneOfSeveralConfiguredIdentitiesMatches() throws Exception {
+    final Map<String, String> params = params(true, OTHER_INGRESS + ',' + INGRESS);
+    assertTrue(validate(params, INGRESS, mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testTheMatchIsCaseInsensitive() throws Exception {
+    assertTrue(validate(params(true, INGRESS), "spiffe://TD/ns/Istio-Ingress/sa/Gateway",
+        mismatchingActorToken(AUD)).isValid());
+  }
+
+  // ---- what must not be read as the ingress ----
+
+  @Test
+  public void testADifferentNamespaceIsNotTheIngress() throws Exception {
+    assertFalse(validate(params(true, INGRESS), "spiffe://td/ns/elsewhere/sa/gateway",
+        mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testADifferentServiceAccountIsNotTheIngress() throws Exception {
+    assertFalse(validate(params(true, INGRESS), "spiffe://td/ns/istio-ingress/sa/someone-else",
+        mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testADifferentTrustDomainIsNotTheIngressByDefault() throws Exception {
+    assertFalse(validate(params(true, INGRESS), "spiffe://other-td/ns/istio-ingress/sa/gateway",
+        mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testADifferentTrustDomainIsTheIngressWhenTheSkipIsOn() throws Exception {
+    final Map<String, String> params = params(true, INGRESS);
+    params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM, "true");
+    assertTrue(validate(params, "spiffe://other-td/ns/istio-ingress/sa/gateway",
+        mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testAnAbsentSourceHeaderIsNotTheIngress() throws Exception {
+    final AudienceValidationResult result = validate(params(true, INGRESS), null, mismatchingActorToken(AUD));
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("source SPIFFE id"));
+  }
+
+  @Test
+  public void testAnUnparseableSourceHeaderIsNotTheIngress() throws Exception {
+    assertFalse(validate(params(true, INGRESS), "not-a-spiffe-id", mismatchingActorToken(AUD)).isValid());
+  }
+
+  @Test
+  public void testASourceHeaderArrivingTwiceIsNotTheIngress() throws Exception {
+    final AudienceValidationResult result = init(params(true, INGRESS)).validate(
+        requestWithHeaders(headers(INGRESS), Collections.singleton(SOURCE_SPIFFE_HEADER)),
+        mismatchingActorToken(AUD), null);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("source SPIFFE id"));
+  }
+
+  // ---- the exemption skips exactly one check ----
+
+  @Test
+  public void testAnIngressSourceDoesNotSkipTheDestinationComparison() throws Exception {
+    assertFalse(validate(params(true, INGRESS), INGRESS, mismatchingActorToken(OTHER_AUD)).isValid());
+  }
+
+  @Test
+  public void testAnUnreadableActClaimIsAcceptedForAnIngressSource() throws Exception {
+    final JWT token = delegationTokenWithActClaim("opaque-string", AUD);
+    assertTrue(validate(params(true, INGRESS), INGRESS, token).isValid());
+  }
+
+  @Test
+  public void testAnUnreadableActClaimIsStillRejectedForANonIngressSource() throws Exception {
+    final JWT token = delegationTokenWithActClaim("opaque-string", AUD);
+    final AudienceValidationResult result =
+        validate(params(true, INGRESS), "spiffe://td/ns/ns/sa/caller-sa", token);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("not a JSON object"));
+  }
+
+  @Test
+  public void testATokenWithNoActClaimFromTheIngressIsStillMatchedOnDestination() throws Exception {
+    // The comparison the exemption skips never runs without an act claim, so this token reaches
+    // the destination match either way.
+    assertTrue(validate(params(true, INGRESS), INGRESS, nonDelegationToken(AUD)).isValid());
+    assertFalse(validate(params(true, INGRESS), INGRESS, nonDelegationToken(OTHER_AUD)).isValid());
+  }
+
+  @Test
+  public void testTheExemptionIsANoOpWhenTheActorSubjectCheckIsOff() throws Exception {
+    final Map<String, String> params = new LinkedHashMap<>();
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, INGRESS);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, "true");
+    // The comparison was never going to run, so the exemption changes nothing.
+    assertTrue(validate(params, INGRESS, mismatchingActorToken(AUD)).isValid());
+    assertTrue(validate(params, "spiffe://td/ns/ns/sa/caller-sa", mismatchingActorToken(AUD)).isValid());
+  }
+
+  // ---- the skip is audited ----
+
+  @Test
+  public void testTheSkipIsRecordedWithTheSourceIdentity() throws Exception {
+    assertTrue(validate(params(true, INGRESS), INGRESS, mismatchingActorToken(AUD)).isValid());
+
+    final String message = auditor.entries.get(0).message();
+    assertTrue(message, message.contains(" source_spiffe_id=" + INGRESS + " "));
+    assertTrue(message, message.endsWith(" skipped=act_sub_source_match"));
+  }
+
+  @Test
+  public void testNothingIsRecordedAsSkippedForANonIngressSource() throws Exception {
+    final String caller = "spiffe://td/ns/ns/sa/some-caller";
+    assertTrue(validate(params(true, INGRESS), caller,
+        delegationTokenWithActClaim(actorChain("system:serviceaccount:ns:some-caller"), AUD)).isValid());
+
+    assertFalse(auditor.entries.get(0).message(), auditor.entries.get(0).message().contains("skipped"));
+  }
+
+  // ---- init() ----
+
+  @Test
+  public void testInitThrowsOnAnUnparseableIdentityEntry() {
+    assertThrows(ServletException.class, () -> init(params(true, "not-a-spiffe-id")));
+  }
+
+  @Test
+  public void testInitThrowsOnAnIdentityListWithAStrayComma() {
+    final ServletException e =
+        assertThrows(ServletException.class, () -> init(params(true, INGRESS + ",," + OTHER_INGRESS)));
+    assertTrue(e.getMessage(),
+        e.getMessage().contains(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM));
+  }
+
+  @Test
+  public void testInitValidatesTheIdentityListEvenWhenTheExemptionIsOff() {
+    assertThrows(ServletException.class, () -> init(params(false, "not-a-spiffe-id")));
+  }
+
+  @Test
+  public void testInitThrowsWhenTheExemptionIsOnWithoutTheSourceHeader() {
+    final Map<String, String> params = new LinkedHashMap<>();
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, INGRESS);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, "true");
+    final ServletException e = assertThrows(ServletException.class, () -> init(params));
+    assertTrue(e.getMessage(),
+        e.getMessage().contains(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM));
+  }
+
+  @Test
+  public void testInitThrowsWhenTheExemptionIsOnWithAnEmptyIdentityList() {
+    final ServletException e = assertThrows(ServletException.class, () -> init(params(true, null)));
+    assertTrue(e.getMessage(),
+        e.getMessage().contains(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM));
+  }
+
+  @Test
+  public void testInitSucceedsWithTheTrustDomainSkipOnWhileTheExemptionIsOff() throws Exception {
+    final Map<String, String> params = params(false, INGRESS);
+    params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM, "true");
+    init(params);
+  }
+}

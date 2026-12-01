@@ -329,6 +329,34 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       PARAM_PREFIX + "enforce.act.sub.service-account.matches.source.spiffeid";
 
   /**
+   * Comma-separated full source SPIFFE ids identifying a request as having arrived through an
+   * ingress gateway, each like {@code spiffe://trust-domain/ns/namespace/sa/service-account}. No
+   * default. Every entry is parsed at startup whether or not anything reads the list, so a
+   * malformed one fails the topology rather than sitting inert.
+   */
+  public static final String INGRESS_SOURCE_SPIFFE_IDS_PARAM = PARAM_PREFIX + "ingress.source.spiffe-ids";
+
+  /**
+   * Whether an entry of {@link #INGRESS_SOURCE_SPIFFE_IDS_PARAM} matches on namespace and service
+   * account alone. Defaults to {@code false}, which compares the trust domain too. It exists for
+   * integrating a cluster whose trust domain is not known in advance, and enabling it makes one
+   * namespace and service-account pair indistinguishable across trust domains.
+   */
+  public static final String INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM =
+      PARAM_PREFIX + "ingress.source.spiffe-ids.skip.trust.domain.match";
+
+  /**
+   * Whether {@link #ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM} is skipped when the source
+   * identity names one of {@link #INGRESS_SOURCE_SPIFFE_IDS_PARAM}, such a request carrying the
+   * gateway's own identity rather than the calling workload's. Defaults to {@code false}, which
+   * runs the comparison as before. Requires {@link #SOURCE_SPIFFE_ID_HEADER_PARAM} and a non-empty
+   * identity list. While it is on, a delegation token presented through the ingress by a service
+   * other than the one that obtained it is accepted, which is why every skip is audited.
+   */
+  public static final String ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM =
+      PARAM_PREFIX + "enforce.act.sub.except.for.ingress.source";
+
+  /**
    * Whether an actor subject that cannot be read as
    * {@code system:serviceaccount:<namespace>:<service-account-name>} fails validation
    * ({@code true}) or passes unchecked ({@code false}). Defaults to {@code false}, because only
@@ -362,6 +390,9 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   private boolean validateAudiencesWithoutActClaim;
   private boolean enforceActSubMatchesSourceSpiffeId;
   private boolean enforceActSubIsServiceAccount;
+  private List<SpiffeId> ingressSourceSpiffeIds;
+  private boolean ingressSourceSpiffeIdsSkipTrustDomainMatch;
+  private boolean enforceActSubExceptForIngressSource;
 
   @Override
   public void init(final FilterConfig filterConfig) throws Exception {
@@ -426,6 +457,33 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
         Boolean.parseBoolean(filterConfig.getInitParameter(ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM));
     enforceActSubIsServiceAccount =
         Boolean.parseBoolean(filterConfig.getInitParameter(ENFORCE_ACT_SUB_IS_SERVICE_ACCOUNT_PARAM));
+
+    // Parsed whether or not anything reads the list, so a malformed entry fails the topology.
+    final String ingressSourceSpiffeIdsParam =
+        blankToNull(filterConfig.getInitParameter(INGRESS_SOURCE_SPIFFE_IDS_PARAM));
+    ingressSourceSpiffeIds = new ArrayList<>();
+    if (ingressSourceSpiffeIdsParam != null) {
+      for (final String entry : parseCommaSeparated(ingressSourceSpiffeIdsParam)) {
+        final Optional<SpiffeId> parsed = SpiffeId.parse(entry);
+        if (parsed.isEmpty()) {
+          throw new ServletException(String.format(Locale.ROOT,
+              "%s contains an invalid SPIFFE id entry: %s", INGRESS_SOURCE_SPIFFE_IDS_PARAM, entry));
+        }
+        ingressSourceSpiffeIds.add(lowerCased(parsed.get()));
+      }
+    }
+    ingressSourceSpiffeIdsSkipTrustDomainMatch = Boolean.parseBoolean(
+        filterConfig.getInitParameter(INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM));
+    enforceActSubExceptForIngressSource = Boolean.parseBoolean(
+        filterConfig.getInitParameter(ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM));
+    if (enforceActSubExceptForIngressSource && sourceSpiffeIdHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
+          ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, SOURCE_SPIFFE_ID_HEADER_PARAM));
+    }
+    if (enforceActSubExceptForIngressSource && ingressSourceSpiffeIds.isEmpty()) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
+          ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, INGRESS_SOURCE_SPIFFE_IDS_PARAM));
+    }
 
     if (enforceActSubMatchesSourceSpiffeId && sourceSpiffeIdHeader == null) {
       throw new ServletException(String.format(Locale.ROOT,
@@ -494,17 +552,22 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
         return new AudienceValidationResult(false, "Missing or unparseable source SPIFFE id in header "
             + sourceSpiffeIdHeader + ": " + request.getHeader(sourceSpiffeIdHeader));
       }
-      final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
-      if (!actorChain.isEmpty()) {
+      if (enforceActSubExceptForIngressSource && isConfiguredIngressSource(sourceSpiffeId)) {
+        // Such a request carries the gateway's own identity, so there is nothing to compare the
+        // actor against -- including when the act claim itself cannot be read.
+        check.skipped.add(JwtRequestAuditing.AudienceCheck.SKIPPED_ACT_SUB_SOURCE_MATCH);
+      } else {
+        final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
+        if (actorChain.isEmpty()) {
+          return new AudienceValidationResult(false,
+              "Token has an act claim that is not a JSON object, so the actor subject cannot be read to "
+                  + "compare against the source SPIFFE id, and " + ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM
+                  + " is true");
+        }
         final Optional<String> actSubFailure = actSubMatchFailureReason(actorChain.get(0), sourceSpiffeId.get());
         if (actSubFailure.isPresent()) {
           return new AudienceValidationResult(false, actSubFailure.get());
         }
-      } else {
-        return new AudienceValidationResult(false,
-            "Token has an act claim that is not a JSON object, so the actor subject cannot be read to "
-                + "compare against the source SPIFFE id, and " + ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM
-                + " is true");
       }
     }
 
@@ -553,6 +616,28 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    *     DNS-form host
    * @return the failure reason, or {@link Optional#empty()} if {@code audienceClaim} matches
    */
+  /**
+   * Whether {@code sourceSpiffeId} names one of the configured ingress identities: namespace and
+   * service account must match an entry, and the trust domain too unless
+   * {@link #INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM} is on. An absent value names
+   * no identity, so a header carrying nothing usable is never read as the ingress.
+   */
+  private boolean isConfiguredIngressSource(final Optional<SpiffeId> sourceSpiffeId) {
+    if (sourceSpiffeId.isEmpty()) {
+      return false;
+    }
+    final SpiffeId source = sourceSpiffeId.get();
+    for (final SpiffeId allowed : ingressSourceSpiffeIds) {
+      if (allowed.namespace().equals(source.namespace())
+          && allowed.serviceAccount().equals(source.serviceAccount())
+          && (ingressSourceSpiffeIdsSkipTrustDomainMatch
+              || allowed.trustDomain().equals(source.trustDomain()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private Optional<String> matchFailureReason(final String audienceClaim,
       final RequestDestination destination, final Optional<SpiffeId> sourceSpiffeId) {
     Optional<String> dnsFailure = Optional.of("the k8s service DNS name form is disabled");
@@ -713,8 +798,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     if (headerValue == null) {
       return Optional.empty();
     }
-    return SpiffeId.parse(headerValue).map(id -> new SpiffeId(id.trustDomain().toLowerCase(Locale.ROOT),
-        id.namespace().toLowerCase(Locale.ROOT), id.serviceAccount().toLowerCase(Locale.ROOT)));
+    return SpiffeId.parse(headerValue).map(K8sDestinationAudienceValidator::lowerCased);
   }
 
   private Optional<String> pathFromHeader(final HttpServletRequest request) {
@@ -873,6 +957,12 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       final int port = explicitPort < 0 ? AudienceResource.DEFAULT_HTTPS_PORT : explicitPort;
       return Optional.of(new ClusterDomain(uri.getHost().toLowerCase(Locale.ROOT), port));
     }
+  }
+
+  /** All three components lower-cased, so every comparison against one is a plain equals. */
+  private static SpiffeId lowerCased(final SpiffeId id) {
+    return new SpiffeId(id.trustDomain().toLowerCase(Locale.ROOT),
+        id.namespace().toLowerCase(Locale.ROOT), id.serviceAccount().toLowerCase(Locale.ROOT));
   }
 
   private static String blankToNull(final String value) {
