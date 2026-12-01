@@ -17,7 +17,14 @@
  */
 package org.apache.knox.gateway.provider.federation.jwt.filter;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
 import jakarta.servlet.http.HttpServletRequest;
+
+import org.apache.commons.codec.digest.DigestUtils;
 
 import org.apache.knox.gateway.audit.api.Action;
 import org.apache.knox.gateway.audit.api.ActionOutcome;
@@ -33,13 +40,23 @@ import org.apache.knox.gateway.services.security.token.impl.JWTToken;
 import org.apache.knox.gateway.util.Tokens;
 
 /**
- * Audit records for requests presenting a delegated token, i.e. one carrying an RFC 8693 {@code act}
- * claim. The claims are read before the signature is verified ({@code claims_verified=false}), so
- * every written value is sanitized and quoted where needed. No token material is written.
+ * Audit records for a request presenting a bearer JWT: the audience check of every such request,
+ * and the authentication failure of one carrying an RFC 8693 {@code act} claim.
+ *
+ * <p>Every value is read before the token's signature is verified, so any of them may be
+ * attacker-supplied, and each is sanitized and quoted on the way out. The audience check in
+ * particular runs before verification, so a request whose audience is accepted here can still be
+ * rejected afterwards for an invalid signature. No token material is written.
+ *
+ * <p>Field convention, which config_audit.md repeats for operators: a REQUEST CONTEXT field is
+ * written whenever its source header is configured, carrying what the check used when the value
+ * was usable and what arrived when it was not, and the empty string when nothing arrived; it is
+ * omitted only when the header is not configured. A TOKEN field is written when its claim exists.
+ * An OUTCOME field is written only when it applies.
  */
-final class DelegatedRequestAuditing {
+final class JwtRequestAuditing {
 
-  static final String DESTINATION_ATTRIBUTE = DelegatedRequestAuditing.class.getName() + ".destination";
+  static final String DESTINATION_ATTRIBUTE = JwtRequestAuditing.class.getName() + ".destination";
 
   static final int MAX_VALUE_LENGTH = 512;
 
@@ -48,7 +65,7 @@ final class DelegatedRequestAuditing {
       .getAuditor(AuditConstants.DEFAULT_AUDITOR_NAME,
           AuditConstants.KNOX_SERVICE_NAME, AuditConstants.KNOX_COMPONENT_NAME);
 
-  private DelegatedRequestAuditing() {
+  private JwtRequestAuditing() {
   }
 
   /**
@@ -58,15 +75,43 @@ final class DelegatedRequestAuditing {
   record Destination(String service, String spiffeId, String path) {
   }
 
+  /**
+   * What the audience check read and did, filled by the validator as it proceeds. One instance per
+   * request: the validator is a single instance shared by every concurrent request, so none of
+   * this may live in one of its fields.
+   *
+   * <p>Each value follows the request-context convention in the class javadoc, so {@code null}
+   * means the header behind it is not configured. {@code skipped} holds the comparisons that could
+   * not be made.
+   */
+  static final class AudienceCheck {
+    String destPath;
+    String destUrl;
+    String sourceSpiffeId;
+    final List<String> skipped = new ArrayList<>();
+  }
+
   static boolean isDelegated(final JWT token) {
     return token != null && token.getClaimAsObject(JWTToken.ACT_CLAIM) != null;
   }
 
+  /**
+   * The audience check of one request. The inbound request path is not a field here: it is already
+   * this record's resource name, so repeating it would restate a column.
+   */
   static void audienceChecked(final HttpServletRequest request, final JWT token, final Destination destination,
-      final AudienceValidationResult result) {
+      final AudienceCheck check, final AudienceValidationResult result) {
     request.setAttribute(DESTINATION_ATTRIBUTE, destination);
-    final StringBuilder message = commonFields("delegated_audience_check", token);
-    appendDestination(message, destination);
+    final StringBuilder message =
+        commonFields(isDelegated(token) ? "delegated_audience_check" : "audience_check", token);
+    appendTokenAudience(message, token);
+    appendDestinationIdentity(message, destination);
+    appendIfPresent(message, "dest_path", check.destPath);
+    appendIfPresent(message, "dest_url", check.destUrl);
+    appendIfPresent(message, "source_spiffe_id", check.sourceSpiffeId);
+    if (!check.skipped.isEmpty()) {
+      message.append(' ').append(field("skipped", String.join(",", check.skipped)));
+    }
     if (!result.isValid()) {
       appendReason(message, "audience_invalid", result.message());
     }
@@ -135,21 +180,71 @@ final class DelegatedRequestAuditing {
 
   private static StringBuilder commonFields(final String eventType, final JWT token) {
     final StringBuilder message = new StringBuilder();
-    message.append("event_type=").append(eventType).append(" claims_verified=false ")
+    message.append("event_type=").append(eventType).append(' ')
         .append(field("token_id", Tokens.getTokenIDDisplayText(TokenUtils.getTokenId(token))));
+    message.append(' ').append(field("token_jti", tokenJti(token)));
     message.append(' ').append(field("sub", token.getSubject()));
-    message.append(' ').append(field("act_chain", SubjectUtils.renderActorChain(TokenUtils.extractActorChain(token))));
+    if (isDelegated(token)) {
+      final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
+      message.append(' ').append(field("act_chain", SubjectUtils.renderActorChain(actorChain)));
+      if (actorChain.isEmpty()) {
+        // An act claim no actor chain can be read from: a field we neither mint nor rely on, so it
+        // does not fail the request, but its corruption has to be visible.
+        message.append(' ')
+            .append(field("act_unreadable", String.valueOf(token.getClaimAsObject(JWTToken.ACT_CLAIM))));
+      }
+    }
     return message;
   }
 
+  private static void appendTokenAudience(final StringBuilder message, final JWT token) {
+    final String[] audienceClaims = token.getAudienceClaims();
+    message.append(' ').append(field("aud", audienceClaims == null ? "" : String.join(",", audienceClaims)));
+  }
+
+  /**
+   * The {@code jti} claim, or {@code sha256:} and the first 16 hex characters of the SHA-256 of the
+   * token's signature segment when it carries none -- Knox mints no {@code jti}, so a Knox token
+   * takes the fallback and only a federated one carries the claim. The digest is irreversible and
+   * so is not token material; the prefix is what lets a log be queried for tokens carrying neither
+   * identifier.
+   */
+  private static String tokenJti(final JWT token) {
+    final String jti = token.getClaim("jti");
+    if (jti != null && !jti.isEmpty()) {
+      return jti;
+    }
+    final String serialized = token.toString();
+    final int lastDot = serialized == null ? -1 : serialized.lastIndexOf('.');
+    if (lastDot < 0 || lastDot + 1 >= serialized.length()) {
+      return "";
+    }
+    final byte[] digest = DigestUtils.sha256(serialized.substring(lastDot + 1));
+    final StringBuilder hex = new StringBuilder("sha256:");
+    for (int i = 0; i < 8; i++) {
+      hex.append(String.format(Locale.ROOT, "%02x", digest[i]));
+    }
+    return hex.toString();
+  }
+
+  /**
+   * The destination of an authentication record: the identity fields, then the inbound path. Only
+   * the audience record separates the trusted path from the inbound one, so only it omits this.
+   */
   private static void appendDestination(final StringBuilder message, final Destination destination) {
-    if (destination.service() != null) {
-      message.append(' ').append(field("dest_service", destination.service()));
-    }
-    if (destination.spiffeId() != null) {
-      message.append(' ').append(field("dest_spiffe_id", destination.spiffeId()));
-    }
+    appendDestinationIdentity(message, destination);
     message.append(' ').append(field("path", destination.path()));
+  }
+
+  private static void appendDestinationIdentity(final StringBuilder message, final Destination destination) {
+    appendIfPresent(message, "dest_service", destination.service());
+    appendIfPresent(message, "dest_spiffe_id", destination.spiffeId());
+  }
+
+  private static void appendIfPresent(final StringBuilder message, final String name, final String value) {
+    if (value != null) {
+      message.append(' ').append(field(name, value));
+    }
   }
 
   private static void appendReason(final StringBuilder message, final String reason, final String detail) {

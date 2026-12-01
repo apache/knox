@@ -79,7 +79,8 @@ gateway code. These fail until KNOX-3461 is in the image:
 
 KNOX-3467 -- requested-scope cases; deferred until scope support lands.
 
-KNOX-3568 -- a token without an act claim leaves no delegated-token audit records.
+KNOX-3568, KNOX-3597 -- a token without an act claim leaves no DELEGATED audit record, and its
+audience check is recorded under its own event type.
 
 KNOX-3578 -- a token endpoint restricted to token exchange:
   - a same-subject exchange still succeeds;
@@ -342,11 +343,16 @@ class TestTokenExchange(unittest.TestCase):  # pylint: disable=too-many-instance
         self.assertIsNone(get_token_claim(exchanged, "act"),
                           "same-subject exchange must not add an act claim")
 
-        # KNOX-3568
+        # The audience check of a token with no act claim is recorded under its own event type,
+        # with no actor chain, and leaves the authentication success record untouched.
         response, uri = call_destination(exchanged, DESTINATION_SERVICE)
         self.assertEqual(response.status_code, 200, response.text)
         records = audit_records_for(self, uri)
-        self.assertEqual(records_with_action(records, "audience-validation"), [], records)
+        checks = records_with_action(records, "audience-validation")
+        self.assertEqual(len(checks), 1, records)
+        self.assertEqual(checks[0].outcome, "success", checks[0].line)
+        self.assertEqual(checks[0].fields.get("event_type"), "audience_check", checks[0].line)
+        self.assertNotIn("act_chain", checks[0].fields, checks[0].line)
         authentications = records_with_action(records, "authentication")
         self.assertEqual([(record.outcome, record.message) for record in authentications],
                          [("success", "")], records)

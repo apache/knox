@@ -414,10 +414,9 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   @Override
   public AudienceValidationResult validate(final HttpServletRequest request, final JWT token,
       final List<String> configuredAudiences) {
+    final JwtRequestAuditing.AudienceCheck check = auditedCheck(request);
     final AudienceValidationResult result = evaluate(request, token, configuredAudiences);
-    if (DelegatedRequestAuditing.isDelegated(token)) {
-      DelegatedRequestAuditing.audienceChecked(request, token, auditedDestination(request), result);
-    }
+    JwtRequestAuditing.audienceChecked(request, token, auditedDestination(request), check, result);
     return result;
   }
 
@@ -709,12 +708,32 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   }
 
   /**
-   * The destination to record in the audit trail of a delegated token's audience check. The server
-   * name and SPIFFE id are the raw values of their configured headers, so that a value which fails to
-   * parse, and so failed the check, is still recorded as the caller sent it.
+   * The request context to record for the audience check: every configured header, read for the
+   * record alone and so never able to fail the request, which is why it is resolved here rather
+   * than wherever the check happens to need it. Each field carries the value that WAS compared
+   * when the header was usable and the value that arrived when it was not, with any query string
+   * and fragment removed, and is left null when its header is not configured.
    */
-  private DelegatedRequestAuditing.Destination auditedDestination(final HttpServletRequest request) {
-    return new DelegatedRequestAuditing.Destination(configuredHeaderValue(request, serverNameHeader),
+  private JwtRequestAuditing.AudienceCheck auditedCheck(final HttpServletRequest request) {
+    final JwtRequestAuditing.AudienceCheck check = new JwtRequestAuditing.AudienceCheck();
+    check.sourceSpiffeId = configuredHeaderValue(request, sourceSpiffeIdHeader);
+    if (pathHeader != null) {
+      final String arrived = JwtRequestAuditing.withoutQuery(configuredHeaderValue(request, pathHeader));
+      check.destPath = pathFromHeader(request).orElse(arrived);
+      if (pathHeaderFromUrl) {
+        check.destUrl = arrived;
+      }
+    }
+    return check;
+  }
+
+  /**
+   * The destination to record in the audit trail. The server name and SPIFFE id are the raw values
+   * of their configured headers, so that a value which fails to parse, and so failed the check, is
+   * still recorded as the caller sent it.
+   */
+  private JwtRequestAuditing.Destination auditedDestination(final HttpServletRequest request) {
+    return new JwtRequestAuditing.Destination(configuredHeaderValue(request, serverNameHeader),
         configuredHeaderValue(request, namespaceFromSpiffeIdHeader), auditedPath(request));
   }
 
@@ -740,7 +759,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     if (checkedPath.isPresent()) {
       return checkedPath.get();
     }
-    return DelegatedRequestAuditing.withoutQuery(request.getHeader(pathHeader));
+    return JwtRequestAuditing.withoutQuery(request.getHeader(pathHeader));
   }
 
   private static String configuredHeaderValue(final HttpServletRequest request, final String headerName) {

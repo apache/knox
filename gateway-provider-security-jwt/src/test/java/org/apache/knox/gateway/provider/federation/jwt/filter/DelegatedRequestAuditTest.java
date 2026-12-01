@@ -70,7 +70,24 @@ public class DelegatedRequestAuditTest {
   private static final String REQUEST_URI = "/gateway/console/auth/api/v1/extauthz/api/v1/secrets";
   private static final String SOURCE_URI = "https://localhost:8443" + REQUEST_URI;
   private static final String ACTOR = "spiffe://td/ns/engines/sa/engine";
+  // The authentication records carry the destination identity and the inbound path. The audience
+  // record carries the identity and, when a path header is configured, the trusted path instead;
+  // this topology configures none, so it carries only the identity.
   private static final String DESTINATION_FIELDS = " dest_service=" + DEST_SERVICE + " path=" + REQUEST_URI;
+  private static final String AUDIENCE_DESTINATION_FIELDS = " dest_service=" + DEST_SERVICE;
+
+  /**
+   * The message with the token_jti digest replaced by a placeholder. Knox mints no jti, so the
+   * field falls back to a digest of the signature, which differs for every key this suite
+   * generates; {@link #assertStableJti} pins its shape instead.
+   */
+  private static String withStableJti(final String message) {
+    return message == null ? null : message.replaceAll("token_jti=\\S+", "token_jti=<jti>");
+  }
+
+  private static void assertStableJti(final String message) {
+    assertTrue(message, message.matches(".*token_jti=sha256:[0-9a-f]{16}( .*|$)"));
+  }
 
   private static RSAPrivateKey privateKey;
 
@@ -90,8 +107,8 @@ public class DelegatedRequestAuditTest {
   @Before
   public void setUp() throws Exception {
     auditor = new RecordingAuditor();
-    originalAuditor = DelegatedRequestAuditing.auditor;
-    DelegatedRequestAuditing.auditor = auditor;
+    originalAuditor = JwtRequestAuditing.auditor;
+    JwtRequestAuditing.auditor = auditor;
     originalFilterAuditor = (Auditor) filterField("auditor").get(null);
     filterField("auditor").set(null, auditor);
     // the success record is only written with an audit context in place
@@ -111,7 +128,7 @@ public class DelegatedRequestAuditTest {
 
   @After
   public void tearDown() throws Exception {
-    DelegatedRequestAuditing.auditor = originalAuditor;
+    JwtRequestAuditing.auditor = originalAuditor;
     filterField("auditor").set(null, originalFilterAuditor);
     filterField("auditService").set(null, originalAuditService);
   }
@@ -124,8 +141,10 @@ public class DelegatedRequestAuditTest {
     final RecordingAuditor.Entry check = auditor.entries.get(0);
     assertEquals(Action.AUDIENCE_VALIDATION, check.action());
     assertEquals(ActionOutcome.SUCCESS, check.outcome());
-    assertEquals("event_type=delegated_audience_check claims_verified=false token_id= sub=alice act_chain="
-        + ACTOR + DESTINATION_FIELDS, check.message());
+    assertStableJti(check.message());
+    assertEquals("event_type=delegated_audience_check token_id= token_jti=<jti> sub=alice act_chain="
+        + ACTOR + " aud=https://" + DEST_SERVICE + AUDIENCE_DESTINATION_FIELDS,
+        withStableJti(check.message()));
 
     final RecordingAuditor.Entry authentication = auditor.entries.get(1);
     assertEquals(Action.AUTHENTICATION, authentication.action());
@@ -166,16 +185,29 @@ public class DelegatedRequestAuditTest {
   }
 
   @Test
-  public void testTokenWithoutActClaimProducesNoDelegationRecords() throws Exception {
+  public void testTokenWithoutActClaimIsAuditedUnderTheNonDelegatedEventType() throws Exception {
     assertTrue(present(token("https://" + DEST_SERVICE, expiresIn(60_000), null), true));
     assertFalse(present(token("https://other.platform.svc.cluster.local", expiresIn(60_000), null), true));
     assertFalse(present(token("https://" + DEST_SERVICE, expiresIn(-60_000), null), true));
 
-    // only the plain authentication success record that predates KNOX-3568
-    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
-    assertEquals(Action.AUTHENTICATION, auditor.entries.get(0).action());
-    assertEquals(ActionOutcome.SUCCESS, auditor.entries.get(0).outcome());
-    assertEquals(null, auditor.entries.get(0).message());
+    // Its audience check is recorded under its own event type, with no actor chain, and no
+    // record of either delegated event type is written.
+    for (final RecordingAuditor.Entry entry : auditor.entries) {
+      final String message = String.valueOf(entry.message());
+      assertFalse(entry.toString(), message.contains("event_type=delegated_"));
+      assertFalse(entry.toString(), message.contains("act_chain="));
+    }
+    final List<RecordingAuditor.Entry> authentications = auditor.entries.stream()
+        .filter(entry -> Action.AUTHENTICATION.equals(entry.action())).collect(Collectors.toList());
+    assertEquals(auditor.entries.toString(), 1, authentications.size());
+    assertEquals(ActionOutcome.SUCCESS, authentications.get(0).outcome());
+    assertEquals(null, authentications.get(0).message());
+    final List<RecordingAuditor.Entry> checks = auditor.entries.stream()
+        .filter(entry -> Action.AUDIENCE_VALIDATION.equals(entry.action())).collect(Collectors.toList());
+    assertEquals(auditor.entries.toString(), 2, checks.size());
+    assertStableJti(checks.get(0).message());
+    assertEquals("event_type=audience_check token_id= token_jti=<jti> sub=alice aud=https://" + DEST_SERVICE
+        + AUDIENCE_DESTINATION_FIELDS, withStableJti(checks.get(0).message()));
   }
 
   @Test
@@ -198,8 +230,9 @@ public class DelegatedRequestAuditTest {
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.FAILURE, entry.outcome());
-    assertTrue(entry.message(), entry.message().startsWith(
-        "event_type=delegated_request_rejected claims_verified=false token_id= sub=alice act_chain=" + ACTOR
+    assertStableJti(entry.message());
+    assertTrue(entry.message(), withStableJti(entry.message()).startsWith(
+        "event_type=delegated_request_rejected token_id= token_jti=<jti> sub=alice act_chain=" + ACTOR
             + expectedSuffixStart));
   }
 

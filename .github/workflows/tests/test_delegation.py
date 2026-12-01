@@ -230,13 +230,17 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
         check = checks[0]
         fields = check.fields
         self.assertEqual(fields.get("event_type"), "delegated_audience_check", check.line)
-        self.assertEqual(fields.get("claims_verified"), "false", check.line)
         self.assertEqual(fields.get("token_id"),
                          get_token_id_display_text(get_token_claim(token, "knox.id")), check.line)
+        # Knox mints no jti, so this falls back to a digest of the signature.
+        self.assertRegex(fields.get("token_jti", ""), r"^sha256:[0-9a-f]{16}$", check.line)
         self.assertEqual(fields.get("sub"), TOM_USER, check.line)
         self.assertEqual(fields.get("act_chain"), act_chain, check.line)
         self.assertEqual(fields.get("dest_service"), destination_service, check.line)
-        self.assertEqual(fields.get("path"), DESTINATION_PATH, check.line)
+        # No path field: this topology configures no trusted path header, and the inbound path is
+        # already the record's resource name, asserted next.
+        self.assertNotIn("dest_path", fields, check.line)
+        self.assertNotIn("path", fields, check.line)
         self.assertEqual(check.resource, DESTINATION_PATH, check.line)
         return check
 
@@ -442,8 +446,8 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
         self.assertEqual(rejection.request_id, check.request_id, rejection.line)
         self.assertEqual(rejection.fields, {
             "event_type": "delegated_request_rejected",
-            "claims_verified": "false",
             "token_id": check.fields.get("token_id"),
+            "token_jti": check.fields.get("token_jti"),
             "sub": TOM_USER,
             "act_chain": ACTOR_USER,
             "dest_service": OTHER_DESTINATION_SERVICE,
