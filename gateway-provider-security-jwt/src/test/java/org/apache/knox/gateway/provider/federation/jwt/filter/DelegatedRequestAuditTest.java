@@ -21,6 +21,7 @@ import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudience
 import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.withAttributes;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
@@ -29,6 +30,7 @@ import java.security.interfaces.RSAPrivateKey;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.stream.Collectors;
 
@@ -41,6 +43,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.knox.gateway.audit.api.Action;
 import org.apache.knox.gateway.audit.api.ActionOutcome;
 import org.apache.knox.gateway.audit.api.AuditContext;
@@ -230,9 +233,9 @@ public class DelegatedRequestAuditTest {
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.FAILURE, entry.outcome());
-    assertStableJti(entry.message());
-    assertTrue(entry.message(), withStableJti(entry.message()).startsWith(
-        "event_type=delegated_request_rejected token_id= token_jti=<jti> sub=alice act_chain=" + ACTOR
+    // No token_jti here: this record carries exactly the fields it has always carried.
+    assertTrue(entry.message(), entry.message().startsWith(
+        "event_type=delegated_request_rejected token_id= sub=alice act_chain=" + ACTOR
             + expectedSuffixStart));
   }
 
@@ -300,5 +303,45 @@ public class DelegatedRequestAuditTest {
     protected boolean verifyTokenSignature(final JWT token) {
       return signatureValid;
     }
+  }
+
+  // ---- the token identifier ----
+
+  @Test
+  public void testTokenJtiIsTheJtiClaimWhenTheTokenCarriesOne() throws Exception {
+    final JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().subject("alice").jwtID("urn:uuid:1234");
+    final SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), claims.build());
+    jwt.sign(new RSASSASigner(privateKey));
+
+    assertEquals("urn:uuid:1234", JwtRequestAuditing.tokenJti(new JWTToken(jwt.serialize())));
+  }
+
+  @Test
+  public void testTokenJtiFallsBackToTheSignatureDigestWhenThereIsNoJti() throws Exception {
+    // Knox mints no jti, so this is the branch every Knox-minted token takes.
+    final String serialized = delegatedToken("https://" + DEST_SERVICE, expiresIn(60_000)).serialize();
+    final String signature = serialized.substring(serialized.lastIndexOf('.') + 1);
+    final byte[] expected = DigestUtils.sha256(signature);
+
+    final String jti = JwtRequestAuditing.tokenJti(new JWTToken(serialized));
+    assertTrue(jti, jti.matches("sha256:[0-9a-f]{16}"));
+    // Exactly the first eight bytes of the digest of the signature segment alone, so the value can
+    // be recomputed from a captured token and nothing but the signature contributes to it.
+    final StringBuilder hex = new StringBuilder("sha256:");
+    for (int i = 0; i < 8; i++) {
+      hex.append(String.format(Locale.ROOT, "%02x", expected[i]));
+    }
+    assertEquals(hex.toString(), jti);
+  }
+
+  @Test
+  public void testTheSignatureDigestIsStablePerTokenAndDiffersBetweenTokens() throws Exception {
+    final String one = delegatedToken("https://" + DEST_SERVICE, expiresIn(60_000)).serialize();
+    final String other = delegatedToken("https://" + DEST_SERVICE, expiresIn(120_000)).serialize();
+
+    assertEquals(JwtRequestAuditing.tokenJti(new JWTToken(one)),
+        JwtRequestAuditing.tokenJti(new JWTToken(one)));
+    assertNotEquals(JwtRequestAuditing.tokenJti(new JWTToken(one)),
+        JwtRequestAuditing.tokenJti(new JWTToken(other)));
   }
 }

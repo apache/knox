@@ -111,4 +111,5 @@ public class JwtRequestAuditingTest {
     assertEquals("/a/b", JwtRequestAuditing.withoutQuery("/a/b"));
     assertNull(JwtRequestAuditing.withoutQuery(null));
   }
+
 }

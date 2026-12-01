@@ -108,6 +108,18 @@ final class JwtRequestAuditing {
     request.setAttribute(DESTINATION_ATTRIBUTE, destination);
     final StringBuilder message =
         commonFields(isDelegated(token) ? "delegated_audience_check" : "audience_check", token);
+    message.append(' ').append(field("token_jti", tokenJti(token)));
+    message.append(' ').append(field("sub", token.getSubject()));
+    if (isDelegated(token)) {
+      final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
+      message.append(' ').append(field("act_chain", SubjectUtils.renderActorChain(actorChain)));
+      if (actorChain.isEmpty()) {
+        // An act claim no actor chain can be read from: a field we neither mint nor rely on, so it
+        // does not fail the request, but its corruption has to be visible.
+        message.append(' ')
+            .append(field("act_unreadable", String.valueOf(token.getClaimAsObject(JWTToken.ACT_CLAIM))));
+      }
+    }
     appendTokenAudience(message, token);
     appendDestinationIdentity(message, destination);
     appendIfPresent(message, "dest_path", check.destPath);
@@ -128,6 +140,9 @@ final class JwtRequestAuditing {
       return;
     }
     final StringBuilder message = commonFields("delegated_request_rejected", token);
+    message.append(' ').append(field("sub", token.getSubject()));
+    message.append(' ')
+        .append(field("act_chain", SubjectUtils.renderActorChain(TokenUtils.extractActorChain(token))));
     final Destination destination = recordedDestination(request);
     appendDestination(message, destination != null ? destination
         : new Destination(null, null, request.getRequestURI()));
@@ -182,22 +197,15 @@ final class JwtRequestAuditing {
     return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
   }
 
+  /**
+   * The fields every record here opens with. Deliberately minimal: the authentication records are
+   * parsed field-by-field downstream, so a field added here would land in all of them. Anything
+   * only one record needs is appended by that record's own writer.
+   */
   private static StringBuilder commonFields(final String eventType, final JWT token) {
     final StringBuilder message = new StringBuilder();
     message.append("event_type=").append(eventType).append(' ')
         .append(field("token_id", Tokens.getTokenIDDisplayText(TokenUtils.getTokenId(token))));
-    message.append(' ').append(field("token_jti", tokenJti(token)));
-    message.append(' ').append(field("sub", token.getSubject()));
-    if (isDelegated(token)) {
-      final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
-      message.append(' ').append(field("act_chain", SubjectUtils.renderActorChain(actorChain)));
-      if (actorChain.isEmpty()) {
-        // An act claim no actor chain can be read from: a field we neither mint nor rely on, so it
-        // does not fail the request, but its corruption has to be visible.
-        message.append(' ')
-            .append(field("act_unreadable", String.valueOf(token.getClaimAsObject(JWTToken.ACT_CLAIM))));
-      }
-    }
     return message;
   }
 
@@ -213,7 +221,7 @@ final class JwtRequestAuditing {
    * so is not token material; the prefix is what lets a log be queried for tokens carrying neither
    * identifier.
    */
-  private static String tokenJti(final JWT token) {
+  static String tokenJti(final JWT token) {
     final String jti = token.getClaim("jti");
     if (jti != null && !jti.isEmpty()) {
       return jti;

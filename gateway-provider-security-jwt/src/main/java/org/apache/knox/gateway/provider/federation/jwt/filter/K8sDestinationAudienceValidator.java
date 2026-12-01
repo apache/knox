@@ -185,9 +185,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * Whether an unusable destination server-name header skips the service-name comparison rather
    * than failing the request, for a destination off the mesh whose injector has only a pod address
    * to put there. Defaults to {@code false}, which fails the request. Requires
-   * {@link #SERVER_NAME_HEADER_PARAM} and {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM}, so the
-   * namespace is still compared and the check degrades rather than disappearing. Every skip is
-   * audited, since a routing failure that drops the header looks the same here.
+   * {@link #SERVER_NAME_HEADER_PARAM} and {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM}.
    */
   public static final String SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM =
       PARAM_PREFIX + "server.name.header.allow.invalid.value";
@@ -349,9 +347,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * Whether {@link #ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM} is skipped when the source
    * identity names one of {@link #INGRESS_SOURCE_SPIFFE_IDS_PARAM}, such a request carrying the
    * gateway's own identity rather than the calling workload's. Defaults to {@code false}, which
-   * runs the comparison as before. Requires {@link #SOURCE_SPIFFE_ID_HEADER_PARAM} and a non-empty
-   * identity list. While it is on, a delegation token presented through the ingress by a service
-   * other than the one that obtained it is accepted, which is why every skip is audited.
+   * runs the comparison. Requires {@link #SOURCE_SPIFFE_ID_HEADER_PARAM} and a non-empty list.
    */
   public static final String ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM =
       PARAM_PREFIX + "enforce.act.sub.except.for.ingress.source";
@@ -616,28 +612,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    *     DNS-form host
    * @return the failure reason, or {@link Optional#empty()} if {@code audienceClaim} matches
    */
-  /**
-   * Whether {@code sourceSpiffeId} names one of the configured ingress identities: namespace and
-   * service account must match an entry, and the trust domain too unless
-   * {@link #INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM} is on. An absent value names
-   * no identity, so a header carrying nothing usable is never read as the ingress.
-   */
-  private boolean isConfiguredIngressSource(final Optional<SpiffeId> sourceSpiffeId) {
-    if (sourceSpiffeId.isEmpty()) {
-      return false;
-    }
-    final SpiffeId source = sourceSpiffeId.get();
-    for (final SpiffeId allowed : ingressSourceSpiffeIds) {
-      if (allowed.namespace().equals(source.namespace())
-          && allowed.serviceAccount().equals(source.serviceAccount())
-          && (ingressSourceSpiffeIdsSkipTrustDomainMatch
-              || allowed.trustDomain().equals(source.trustDomain()))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private Optional<String> matchFailureReason(final String audienceClaim,
       final RequestDestination destination, final Optional<SpiffeId> sourceSpiffeId) {
     Optional<String> dnsFailure = Optional.of("the k8s service DNS name form is disabled");
@@ -665,6 +639,28 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
     return Optional.of("aud entry " + audienceClaim + " does not match the destination in either supported "
         + "format: DNS name (" + dnsFailure.get() + "); custom form (" + customFailure.get() + ")");
+  }
+
+  /**
+   * Whether {@code sourceSpiffeId} names one of the configured ingress identities: namespace and
+   * service account must match an entry, and the trust domain too unless
+   * {@link #INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM} is on. An absent value names
+   * no identity, so a header carrying nothing usable is never read as the ingress.
+   */
+  private boolean isConfiguredIngressSource(final Optional<SpiffeId> sourceSpiffeId) {
+    if (sourceSpiffeId.isEmpty()) {
+      return false;
+    }
+    final SpiffeId source = sourceSpiffeId.get();
+    for (final SpiffeId allowed : ingressSourceSpiffeIds) {
+      if (allowed.namespace().equals(source.namespace())
+          && allowed.serviceAccount().equals(source.serviceAccount())
+          && (ingressSourceSpiffeIdsSkipTrustDomainMatch
+              || allowed.trustDomain().equals(source.trustDomain()))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -857,7 +853,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * {@link #PATH_HEADER_PARAM} is configured:
    * <ul>
    *   <li>Not configured: the path is not part of the audience check at all (see
-   *   {@link #matchesPath}), so the request URI is recorded instead, as the path the request reached
+   *   {@link #pathFailureReason}), so the request URI is recorded instead, as the path the request reached
    *   Knox on. It is context only, not something the token was checked against.</li>
    *   <li>Configured, and the header holds a parseable path: that path, normalized exactly as it was
    *   when compared with the {@code aud} entries.</li>

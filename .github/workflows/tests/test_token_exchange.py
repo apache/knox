@@ -79,7 +79,7 @@ gateway code. These fail until KNOX-3461 is in the image:
 
 KNOX-3467 -- requested-scope cases; deferred until scope support lands.
 
-KNOX-3568, KNOX-3597 -- a token without an act claim leaves no DELEGATED audit record, and its
+KNOX-3568 -- a token without an act claim leaves no delegated-token audit record, and its
 audience check is recorded under its own event type.
 
 KNOX-3578 -- a token endpoint restricted to token exchange:

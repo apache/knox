@@ -110,6 +110,12 @@ public class K8sIngressSourceIdentityTest {
     return init(params).validate(requestWithHeaders(headers(sourceSpiffeId)), token, null);
   }
 
+  /** Rejected, and rejected by the actor-subject comparison rather than by some other check. */
+  private static void assertActorSubjectMismatch(final AudienceValidationResult result) {
+    assertFalse(result.message(), result.isValid());
+    assertTrue(result.message(), result.message().contains("does not match source SPIFFE id service account"));
+  }
+
   // ---- the comparison is skipped for a configured ingress identity ----
 
   @Test
@@ -127,7 +133,7 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testActorSubjectCheckIsNotSkippedWhenTheExemptionIsOff() throws Exception {
-    assertFalse(validate(params(false, INGRESS), INGRESS, mismatchingActorToken(AUD)).isValid());
+    assertActorSubjectMismatch(validate(params(false, INGRESS), INGRESS, mismatchingActorToken(AUD)));
   }
 
   @Test
@@ -146,20 +152,20 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testADifferentNamespaceIsNotTheIngress() throws Exception {
-    assertFalse(validate(params(true, INGRESS), "spiffe://td/ns/elsewhere/sa/gateway",
-        mismatchingActorToken(AUD)).isValid());
+    assertActorSubjectMismatch(validate(params(true, INGRESS), "spiffe://td/ns/elsewhere/sa/gateway",
+        mismatchingActorToken(AUD)));
   }
 
   @Test
   public void testADifferentServiceAccountIsNotTheIngress() throws Exception {
-    assertFalse(validate(params(true, INGRESS), "spiffe://td/ns/istio-ingress/sa/someone-else",
-        mismatchingActorToken(AUD)).isValid());
+    assertActorSubjectMismatch(validate(params(true, INGRESS), "spiffe://td/ns/istio-ingress/sa/someone-else",
+        mismatchingActorToken(AUD)));
   }
 
   @Test
   public void testADifferentTrustDomainIsNotTheIngressByDefault() throws Exception {
-    assertFalse(validate(params(true, INGRESS), "spiffe://other-td/ns/istio-ingress/sa/gateway",
-        mismatchingActorToken(AUD)).isValid());
+    assertActorSubjectMismatch(validate(params(true, INGRESS), "spiffe://other-td/ns/istio-ingress/sa/gateway",
+        mismatchingActorToken(AUD)));
   }
 
   @Test
@@ -179,7 +185,11 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testAnUnparseableSourceHeaderIsNotTheIngress() throws Exception {
-    assertFalse(validate(params(true, INGRESS), "not-a-spiffe-id", mismatchingActorToken(AUD)).isValid());
+    final AudienceValidationResult result =
+        validate(params(true, INGRESS), "not-a-spiffe-id", mismatchingActorToken(AUD));
+    assertFalse(result.isValid());
+    assertTrue(result.message(),
+        result.message().startsWith("Missing or unparseable source SPIFFE id in header"));
   }
 
   @Test
@@ -195,7 +205,11 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testAnIngressSourceDoesNotSkipTheDestinationComparison() throws Exception {
-    assertFalse(validate(params(true, INGRESS), INGRESS, mismatchingActorToken(OTHER_AUD)).isValid());
+    final AudienceValidationResult result =
+        validate(params(true, INGRESS), INGRESS, mismatchingActorToken(OTHER_AUD));
+    assertFalse(result.isValid());
+    // Rejected on the destination, not on the comparison the exemption skipped.
+    assertTrue(result.message(), result.message().contains("does not match the destination"));
   }
 
   @Test
@@ -218,7 +232,10 @@ public class K8sIngressSourceIdentityTest {
     // The comparison the exemption skips never runs without an act claim, so this token reaches
     // the destination match either way.
     assertTrue(validate(params(true, INGRESS), INGRESS, nonDelegationToken(AUD)).isValid());
-    assertFalse(validate(params(true, INGRESS), INGRESS, nonDelegationToken(OTHER_AUD)).isValid());
+    final AudienceValidationResult rejected =
+        validate(params(true, INGRESS), INGRESS, nonDelegationToken(OTHER_AUD));
+    assertFalse(rejected.isValid());
+    assertTrue(rejected.message(), rejected.message().contains("does not match the destination"));
   }
 
   @Test
