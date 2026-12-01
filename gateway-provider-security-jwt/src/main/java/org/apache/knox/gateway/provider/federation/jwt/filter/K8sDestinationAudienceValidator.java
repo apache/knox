@@ -182,6 +182,17 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   public static final String CLUSTER_DOMAINS_DEFAULT = "service.local";
 
   /**
+   * Whether an unusable destination server-name header skips the service-name comparison rather
+   * than failing the request, for a destination off the mesh whose injector has only a pod address
+   * to put there. Defaults to {@code false}, which fails the request. Requires
+   * {@link #SERVER_NAME_HEADER_PARAM} and {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM}, so the
+   * namespace is still compared and the check degrades rather than disappearing. Every skip is
+   * audited, since a routing failure that drops the header looks the same here.
+   */
+  public static final String SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM =
+      PARAM_PREFIX + "server.name.header.allow.invalid.value";
+
+  /**
    * Whether the {@code aud} claim must be non-empty and every entry must match (@code true), or
    * whether at least one entry matching is sufficient ({@code false}), which is the ordinary RFC
    * 7519 semantic: the destination is an allowed audience. Defaults to {@code false}.
@@ -343,6 +354,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   private boolean pathHeaderFromUrl;
   private List<ClusterDomain> clusterDomains;
   private boolean requireAllAudiencesMatch;
+  private boolean serverNameHeaderAllowInvalidValue;
   private String audiencePathPrefix;
   private boolean dnsFormatEnabled;
   private String clusterDomain;
@@ -383,6 +395,17 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
     requireAllAudiencesMatch = Boolean.parseBoolean(filterConfig.getInitParameter(REQUIRE_ALL_AUDIENCES_MATCH_PARAM));
 
+    serverNameHeaderAllowInvalidValue =
+        Boolean.parseBoolean(filterConfig.getInitParameter(SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM));
+    if (serverNameHeaderAllowInvalidValue && serverNameHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
+          SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, SERVER_NAME_HEADER_PARAM));
+    }
+    if (serverNameHeaderAllowInvalidValue && namespaceFromSpiffeIdHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
+          SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM));
+    }
+
     audiencePathPrefix = blankToNull(filterConfig.getInitParameter(AUDIENCE_PATH_PREFIX_PARAM));
 
     // Defaults to true, so cannot use only Boolean.parseBoolean() to handle a missing definition.
@@ -415,13 +438,13 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   public AudienceValidationResult validate(final HttpServletRequest request, final JWT token,
       final List<String> configuredAudiences) {
     final JwtRequestAuditing.AudienceCheck check = auditedCheck(request);
-    final AudienceValidationResult result = evaluate(request, token, configuredAudiences);
+    final AudienceValidationResult result = evaluate(request, token, configuredAudiences, check);
     JwtRequestAuditing.audienceChecked(request, token, auditedDestination(request), check, result);
     return result;
   }
 
   private AudienceValidationResult evaluate(final HttpServletRequest request, final JWT token,
-      final List<String> configuredAudiences) {
+      final List<String> configuredAudiences, final JwtRequestAuditing.AudienceCheck check) {
     final boolean hasActClaim = token.getClaimAsObject(JWTToken.ACT_CLAIM) != null;
     if (!hasActClaim && !validateAudiencesWithoutActClaim) {
       return AudienceValidationResult.of(AbstractJWTFilter.matchesConfiguredAudiences(token, configuredAudiences));
@@ -445,8 +468,14 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     final Optional<DestinationServiceName> destinationServiceName = serverNameHeader == null
         ? Optional.empty() : destinationServiceNameFromHeader(request);
     if (serverNameHeader != null && destinationServiceName.isEmpty()) {
-      return new AudienceValidationResult(false, "Missing or unparseable destination server name in header "
-          + serverNameHeader + ": " + request.getHeader(serverNameHeader));
+      if (!serverNameHeaderAllowInvalidValue) {
+        return new AudienceValidationResult(false, "Missing or unparseable destination server name in header "
+            + serverNameHeader + ": " + request.getHeader(serverNameHeader));
+      }
+      // A destination off the mesh is reached through a sidecar, where only a pod address is
+      // available to put here, so this source contributes nothing: no service name, no namespace,
+      // and nothing for the agreement check below to disagree with.
+      check.skipped.add(JwtRequestAuditing.AudienceCheck.SKIPPED_DEST_SERVICE_NAME);
     }
 
     final Optional<SpiffeId> sourceSpiffeId = sourceSpiffeIdHeader == null
@@ -567,6 +596,8 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     if (candidate.namespace() != null) {
       candidateNamespace = candidate.namespace();
     } else if (namespace == null) {
+      // Only reachable with no namespace source configured at all: the server-name tolerance
+      // requires the destination SPIFFE-id header, so a skipped server name always leaves one.
       return Optional.of("host has no namespace and no destination namespace is configured to compare a "
           + "source namespace against");
     } else if (sourceSpiffeId.isEmpty()) {
