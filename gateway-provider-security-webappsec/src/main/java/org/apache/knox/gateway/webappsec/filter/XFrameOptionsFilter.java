@@ -37,7 +37,9 @@ import jakarta.servlet.http.HttpServletResponseWrapper;
  */
 public class XFrameOptionsFilter implements Filter {
   private static final String X_FRAME_OPTIONS = "X-Frame-Options";
-  private static final String CUSTOM_HEADER_PARAM = "xframe.options";
+  private static final String CUSTOM_HEADER_PARAM = "xframe.options.value";
+  // Name read by earlier releases; still accepted
+  private static final String LEGACY_CUSTOM_HEADER_PARAM = "xframe.options";
 
   private String option = "DENY";
 
@@ -55,6 +57,9 @@ public class XFrameOptionsFilter implements Filter {
   @Override
   public void init(FilterConfig config) throws ServletException {
     String customOption = config.getInitParameter(CUSTOM_HEADER_PARAM);
+    if (customOption == null) {
+      customOption = config.getInitParameter(LEGACY_CUSTOM_HEADER_PARAM);
+    }
     if (customOption != null) {
       option = customOption;
     }

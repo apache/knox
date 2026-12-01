@@ -19,9 +19,14 @@ package org.apache.knox.gateway.webappsec.deploy;
 
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+
+import jakarta.servlet.Filter;
 
 import org.apache.knox.gateway.deploy.DeploymentContext;
 import org.apache.knox.gateway.descriptor.FilterDescriptor;
@@ -32,6 +37,9 @@ import org.apache.knox.gateway.descriptor.impl.ResourceDescriptorImpl;
 import org.apache.knox.gateway.topology.Provider;
 import org.apache.knox.gateway.topology.Service;
 import org.apache.knox.gateway.topology.Topology;
+import org.apache.knox.test.mock.MockFilterConfig;
+import org.apache.knox.test.mock.MockHttpServletRequest;
+import org.apache.knox.test.mock.MockHttpServletResponse;
 import org.easymock.EasyMock;
 import org.junit.Assert;
 import org.junit.Test;
@@ -46,6 +54,8 @@ public class WebAppSecContributorTest {
   private static final String XSS_PROTECTION_SUFFIX = "_XSSPROTECTION";
   private static final String STRICT_TRANSPORT_SUFFIX = "_STRICTTRANSPORT";
   private static final String RATE_LIMITING_SUFFIX = "_RATE.LIMITING";
+  private static final String SECURITY_HEADER_SUFFIX = "_SECURITY.HEADER";
+  private static final String CONTENT_SECURITY_POLICY = "Content-Security-Policy";
 
   private DeploymentContext mockContext;
   private Topology mockTopology;
@@ -152,7 +162,7 @@ public class WebAppSecContributorTest {
   public void testXFrame() {
     Map<String, String> providerParams = new HashMap<>();
     providerParams.put("xframe.options.enabled", "true");
-    providerParams.put("xframe.value", "SAMEORIGIN");
+    providerParams.put("xframe.options.value", "SAMEORIGIN");
     mockContributor(providerParams);
 
     WebAppSecContributor webAppSecContributor = new WebAppSecContributor();
@@ -237,6 +247,7 @@ public class WebAppSecContributorTest {
     providerParams.put("xcontent-type.options.enabled", "true");
     providerParams.put("xss.protection.enabled", "true");
     providerParams.put("strict.transport.enabled", "true");
+    providerParams.put("security.header.enabled", "true");
     mockContributor(providerParams);
 
     WebAppSecContributor webAppSecContributor = new WebAppSecContributor();
@@ -244,12 +255,115 @@ public class WebAppSecContributorTest {
     webAppSecContributor.contributeFilter(mockContext, mockProvider, mockService, resourceDescriptor, null);
 
     List<String> filterNames = Arrays.asList(NAME + RATE_LIMITING_SUFFIX, NAME + CORS_SUFFIX,
-            NAME + CSRF_SUFFIX, NAME + XFRAME_OPTIONS_SUFFIX, NAME + XCONTENT_TYPE_OPTIONS_SUFFIX, NAME + XSS_PROTECTION_SUFFIX, NAME + STRICT_TRANSPORT_SUFFIX);
+            NAME + CSRF_SUFFIX, NAME + XFRAME_OPTIONS_SUFFIX, NAME + XCONTENT_TYPE_OPTIONS_SUFFIX, NAME + XSS_PROTECTION_SUFFIX, NAME + STRICT_TRANSPORT_SUFFIX,
+            NAME + SECURITY_HEADER_SUFFIX);
 
     Assert.assertEquals(filterNames.size(), resourceDescriptor.filters().size());
 
     for (FilterDescriptor filterDescriptor : resourceDescriptor.filters()) {
       Assert.assertTrue(filterNames.contains(filterDescriptor.name()));
     }
+  }
+
+  @Test
+  public void testContributedXFrameOptionsFilterUsesConfiguredValue() throws Exception {
+    Map<String, String> providerParams = new HashMap<>();
+    providerParams.put("xframe.options.enabled", "true");
+    providerParams.put("xframe.options.value", "SAMEORIGIN");
+
+    Map<String, String> headers = runContributedFilter(providerParams, NAME + XFRAME_OPTIONS_SUFFIX);
+    Assert.assertEquals("SAMEORIGIN", headers.get("X-Frame-Options"));
+  }
+
+  @Test
+  public void testContributedXFrameOptionsFilterDefaultValue() throws Exception {
+    Map<String, String> providerParams = new HashMap<>();
+    providerParams.put("xframe.options.enabled", "true");
+
+    Map<String, String> headers = runContributedFilter(providerParams, NAME + XFRAME_OPTIONS_SUFFIX);
+    Assert.assertEquals("DENY", headers.get("X-Frame-Options"));
+  }
+
+  @Test
+  public void testSecurityHeader() throws Exception {
+    Map<String, String> providerParams = new HashMap<>();
+    providerParams.put("security.header.enabled", "true");
+    providerParams.put("security.header." + CONTENT_SECURITY_POLICY, "default-src 'self'");
+
+    Map<String, String> headers = runContributedFilter(providerParams, NAME + SECURITY_HEADER_SUFFIX);
+    Assert.assertEquals(Collections.singletonMap(CONTENT_SECURITY_POLICY, "default-src 'self'"), headers);
+  }
+
+  @Test
+  public void testSecurityHeaderLegacyEnabledParam() throws Exception {
+    Map<String, String> providerParams = new HashMap<>();
+    providerParams.put("security.header..enabled", "true");
+    providerParams.put("security.header." + CONTENT_SECURITY_POLICY, "default-src 'self'");
+
+    Map<String, String> headers = runContributedFilter(providerParams, NAME + SECURITY_HEADER_SUFFIX);
+    Assert.assertEquals(Collections.singletonMap(CONTENT_SECURITY_POLICY, "default-src 'self'"), headers);
+  }
+
+  @Test
+  public void testSecurityHeaderDisabled() {
+    Map<String, String> providerParams = new HashMap<>();
+    providerParams.put("security.header.enabled", "false");
+    providerParams.put("security.header." + CONTENT_SECURITY_POLICY, "default-src 'self'");
+    mockContributor(providerParams);
+
+    WebAppSecContributor webAppSecContributor = new WebAppSecContributor();
+    webAppSecContributor.initializeContribution(mockContext);
+    webAppSecContributor.contributeFilter(mockContext, mockProvider, mockService, resourceDescriptor, null);
+
+    Assert.assertTrue(resourceDescriptor.filters().isEmpty());
+  }
+
+  /*
+   * Contributes the filters for the given provider params, then loads, initializes and runs
+   * the named one the way GatewayFilter does. Returns the response headers it set.
+   */
+  private Map<String, String> runContributedFilter(Map<String, String> providerParams, String filterName)
+      throws Exception {
+    mockContributor(providerParams);
+    WebAppSecContributor webAppSecContributor = new WebAppSecContributor();
+    webAppSecContributor.initializeContribution(mockContext);
+    webAppSecContributor.contributeFilter(mockContext, mockProvider, mockService, resourceDescriptor, null);
+
+    Assert.assertEquals(1, resourceDescriptor.filters().size());
+    FilterDescriptor filterDescriptor = resourceDescriptor.filters().get(0);
+    Assert.assertEquals(filterName, filterDescriptor.name());
+
+    Map<String, String> initParams = new HashMap<>();
+    for (FilterParamDescriptor param : filterDescriptor.params()) {
+      initParams.put(param.name(), param.value());
+    }
+    Filter filter = (Filter) Thread.currentThread().getContextClassLoader()
+        .loadClass(filterDescriptor.impl()).getDeclaredConstructor().newInstance();
+    filter.init(new MockFilterConfig() {
+      @Override
+      public String getInitParameter(String name) {
+        return initParams.get(name);
+      }
+
+      @Override
+      public Enumeration<String> getInitParameterNames() {
+        return Collections.enumeration(initParams.keySet());
+      }
+    });
+
+    Map<String, String> headers = new LinkedHashMap<>();
+    MockHttpServletResponse response = new MockHttpServletResponse() {
+      @Override
+      public void setHeader(String name, String value) {
+        headers.put(name, value);
+      }
+
+      @Override
+      public void addHeader(String name, String value) {
+        headers.put(name, value);
+      }
+    };
+    filter.doFilter(new MockHttpServletRequest(), response, (req, res) -> { });
+    return headers;
   }
 }
