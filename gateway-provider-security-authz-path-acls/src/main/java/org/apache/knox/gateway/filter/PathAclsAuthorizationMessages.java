@@ -63,6 +63,9 @@ public interface PathAclsAuthorizationMessages {
   @Message( level = MessageLevel.WARN, text = "Path ACLs denied request with a path that cannot be canonicalized: {0}" )
   void nonCanonicalRequestPath(String requestUrl);
 
+  @Message( level = MessageLevel.WARN, text = "Path ACLs denied request with an encoded semicolon (%3B) in its path: {0}" )
+  void encodedSemicolonInRequestPath(String requestUrl);
+
   @Message( level = MessageLevel.ERROR, text = "Path ACLs, error parsing URL: {0}" )
   void errorParsingUrl(String reason);
 
