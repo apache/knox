@@ -348,13 +348,31 @@ from `ext/` and optionally delete the stale `tokens/` folder.
 > See [Migrating tokens from a legacy embedded Derby database](../config_knox_token.md#migrating-tokens-from-a-legacy-embedded-derby-database)
 > in the Token configuration guide for the full procedure and command arguments.
 
+### JWKS retrieval
+
+Timeouts of the HTTP client that downloads JWK sets to verify token signatures: the
+`knox.token.jwks.url` / `sso.token.verification.jwks.urls` endpoints of the JWT and SSO cookie
+providers, and the JWKS of [trusted OIDC issuers](#trusted-oidc-issuer-registry). A failed download
+is retried once, so the worst case before a token is rejected is about twice the sum of the two
+timeouts. Other requests for the same JWKS URL wait up to `gateway.jwks.cache.refresh.interval`
+(default 15000 ms) for a download in progress and then fail, so keep that worst case (14 s with the
+defaults) below it, and raise it together with the timeouts.
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `gateway.jwks.http.connect.timeout.ms` | `2000` | Connect timeout of a JWKS download, including the TLS handshake. |
+| `gateway.jwks.http.read.timeout.ms` | `5000` | Read (socket) timeout of a JWKS download. |
+
+Both values must be positive. Zero or a negative value would leave the download unbounded, so it is
+ignored with a `WARN` in `gateway.log` and the default is used instead.
+
 ### Trusted OIDC issuer registry
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `gateway.trusted.oidc.issuer.discovery.cache.ttl.secs` | `600` | How long a fetched issuer JWKS/discovery document is cached before re-fetch. |
-| `gateway.trusted.oidc.issuer.discovery.connect.timeout.ms` | `3000` | Connect timeout when fetching an issuer's discovery/JWKS document. |
-| `gateway.trusted.oidc.issuer.discovery.read.timeout.ms` | `10000` | Read timeout for the same fetch. |
+| `gateway.trusted.oidc.issuer.discovery.cache.ttl.secs` | `600` | How long the `jwks_uri` resolved from an issuer's discovery document is cached before the document is fetched again. |
+| `gateway.trusted.oidc.issuer.discovery.connect.timeout.ms` | `3000` | Connect timeout when fetching an issuer's discovery document. The JWKS download itself uses [`gateway.jwks.http.connect.timeout.ms`](#jwks-retrieval). |
+| `gateway.trusted.oidc.issuer.discovery.read.timeout.ms` | `10000` | Read timeout when fetching an issuer's discovery document. The JWKS download itself uses [`gateway.jwks.http.read.timeout.ms`](#jwks-retrieval). |
 | `gateway.trusted.oidc.issuer.ca.secret.max.age.secs` | `1800` | How long a CA bundle read from a Kubernetes Secret (an issuer's `jwksCa` of the form `secret:[<namespace>/]<name>#<key>`) is used before the Secret is read again on the next fetch. The Secret is also re-read after a TLS certificate failure and on `refresh-jwks`; see [Per-issuer CA bundle](endpoints.md#per-issuer-ca-bundle-jwksca). |
 | `gateway.trusted.oidc.issuer.registry.cache.ttl.secs` | `60` | Upper bound on how long an instance serves its in-memory copy of the trusted issuer registry before re-reading the database, i.e. how long a registration or removal made on another instance can take to apply here. The registry is re-read in the background once half the TTL has elapsed; each instance shortens the TTL by up to 10% so instances do not reload in lockstep. See [High availability](operations.md#high-availability). |
 | `gateway.trusted.oidc.issuer.max.issuers` | `10000` | Upper bound on the number of registered trusted issuers. Registration returns `409 issuer_limit_reached` once reached. |

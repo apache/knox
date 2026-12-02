@@ -962,4 +962,16 @@ public class GatewayConfigImplTest {
     assertEquals(120000L, config.getDatabaseConnectionPoolIdleTimeout());
     assertEquals(900000L, config.getDatabaseConnectionPoolMaxLifetime());
   }
+
+  @Test
+  public void testJwksHttpTimeouts() {
+    final GatewayConfigImpl config = new GatewayConfigImpl();
+    assertEquals(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT, config.getJwksHttpConnectTimeoutMs());
+    assertEquals(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT, config.getJwksHttpReadTimeoutMs());
+
+    config.set(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS, "1500");
+    config.set(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS, "7500");
+    assertEquals(1500, config.getJwksHttpConnectTimeoutMs());
+    assertEquals(7500, config.getJwksHttpReadTimeoutMs());
+  }
 }

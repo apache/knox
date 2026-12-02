@@ -88,18 +88,7 @@ public class IssuerJwksCaAcceptanceTest {
       return pem;
     }, clock);
 
-    final GatewayConfig config = EasyMock.createNiceMock(GatewayConfig.class);
-    EasyMock.expect(config.getJwksCacheTimeToLive()).andReturn(TimeUnit.MINUTES.toMillis(20)).anyTimes();
-    EasyMock.expect(config.getJwksCacheRefreshTimeout()).andReturn(TimeUnit.SECONDS.toMillis(15)).anyTimes();
-    EasyMock.expect(config.getJwksOutageCacheTTL()).andReturn(TimeUnit.HOURS.toMillis(2)).anyTimes();
-    EasyMock.expect(config.getIssuersWithIgnoredTypeHeader()).andReturn(Collections.emptySet()).anyTimes();
-    final AliasService aliasService = EasyMock.createNiceMock(AliasService.class);
-    final KeystoreService keystoreService = EasyMock.createNiceMock(KeystoreService.class);
-    EasyMock.replay(config, aliasService, keystoreService);
-    authority = new DefaultTokenAuthorityService();
-    authority.setAliasService(aliasService);
-    authority.setKeystoreService(keystoreService);
-    authority.init(config, Collections.emptyMap());
+    authority = authority(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT);
   }
 
   @After
@@ -192,6 +181,43 @@ public class IssuerJwksCaAcceptanceTest {
     assertTrue(verify(serverA, ISSUER_A, trust));
     assertEquals("the JWKS is fetched again for the new kid", 2, serverA.getRequestCount());
     assertEquals("the CA is not re-read", 1, secretReads.size());
+  }
+
+  /* KNOX-3627: the issuer-CA fetch honors the configured read timeout too, not the 500 ms Nimbus default */
+  @Test
+  public void testIssuerCaJwksFetchUsesTheConfiguredReadTimeout() throws Exception {
+    register(ISSUER_A, serverA.getCaPem());
+    serverA.setResponseDelayMillis(1000);
+
+    final DefaultTokenAuthorityService impatient = authority(300);
+    try {
+      assertFalse(impatient.verifyToken(new JWTToken(serverA.signToken(ISSUER_A)),
+          Set.of(URI.create(serverA.getJwksUrl())), "RS256", TYPE_VERIFIER, trust(ISSUER_A)));
+      /* the JWK source retries once */
+      assertEquals(2, serverA.getRequestCount());
+    } finally {
+      impatient.stop();
+    }
+
+    assertTrue(verify(serverA, ISSUER_A, trust(ISSUER_A)));
+  }
+
+  private static DefaultTokenAuthorityService authority(int jwksReadTimeoutMs) throws Exception {
+    final GatewayConfig config = EasyMock.createNiceMock(GatewayConfig.class);
+    EasyMock.expect(config.getJwksCacheTimeToLive()).andReturn(TimeUnit.MINUTES.toMillis(20)).anyTimes();
+    EasyMock.expect(config.getJwksCacheRefreshTimeout()).andReturn(TimeUnit.SECONDS.toMillis(15)).anyTimes();
+    EasyMock.expect(config.getJwksOutageCacheTTL()).andReturn(TimeUnit.HOURS.toMillis(2)).anyTimes();
+    EasyMock.expect(config.getJwksHttpConnectTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT).anyTimes();
+    EasyMock.expect(config.getJwksHttpReadTimeoutMs()).andReturn(jwksReadTimeoutMs).anyTimes();
+    EasyMock.expect(config.getIssuersWithIgnoredTypeHeader()).andReturn(Collections.emptySet()).anyTimes();
+    final AliasService aliasService = EasyMock.createNiceMock(AliasService.class);
+    final KeystoreService keystoreService = EasyMock.createNiceMock(KeystoreService.class);
+    EasyMock.replay(config, aliasService, keystoreService);
+    final DefaultTokenAuthorityService authority = new DefaultTokenAuthorityService();
+    authority.setAliasService(aliasService);
+    authority.setKeystoreService(keystoreService);
+    authority.init(config, Collections.emptyMap());
+    return authority;
   }
 
   private void register(String issuerUrl, String jwksCa) {

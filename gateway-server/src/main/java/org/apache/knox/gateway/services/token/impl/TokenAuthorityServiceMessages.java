@@ -48,4 +48,8 @@ public interface TokenAuthorityServiceMessages {
 
   @Message(level = MessageLevel.INFO, text = "TLS trust failure fetching JWKS from {0}; retrying with the re-read issuer CA bundle")
   void retryingJwksWithReloadedIssuerCa(String jwksUrl);
+
+  @Message(level = MessageLevel.WARN,
+      text = "Ignoring {0}={1}: a non-positive value would disable the JWKS HTTP timeout. Using the default of {2} ms instead.")
+  void ignoringNonPositiveJwksTimeout(String property, int configured, int defaultValue);
 }

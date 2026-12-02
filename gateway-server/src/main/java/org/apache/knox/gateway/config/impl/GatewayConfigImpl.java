@@ -1869,6 +1869,16 @@ public class GatewayConfigImpl extends Configuration implements GatewayConfig {
   }
 
   @Override
+  public int getJwksHttpConnectTimeoutMs() {
+    return getInt(JWKS_HTTP_CONNECT_TIMEOUT_MS, JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT);
+  }
+
+  @Override
+  public int getJwksHttpReadTimeoutMs() {
+    return getInt(JWKS_HTTP_READ_TIMEOUT_MS, JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT);
+  }
+
+  @Override
   public boolean isStrictTransportEnabled() {
     return getBoolean(STRICT_TRANSPORT_ENABLED, DEFAULT_STRICT_TRANSPORT_ENABLED);
   }

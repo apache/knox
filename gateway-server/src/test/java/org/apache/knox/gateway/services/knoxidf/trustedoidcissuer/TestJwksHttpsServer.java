@@ -46,12 +46,14 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A local HTTPS server standing in for an issuer's JWKS endpoint, with a self-signed
  * {@code CN=localhost} certificate acting as the issuer's CA. Both the TLS certificate and the JWKS
- * signing key can be rotated while the server keeps running.
+ * signing key can be rotated while the server keeps running. {@link #startPlainHttp()} serves the
+ * same endpoint over plain HTTP, for the JWKS path that trusts the gateway truststore.
  */
 public final class TestJwksHttpsServer implements AutoCloseable {
 
@@ -65,8 +67,11 @@ public final class TestJwksHttpsServer implements AutoCloseable {
   private final AtomicReference<X509Certificate> certificate = new AtomicReference<>();
   private final AtomicReference<SigningKey> signingKey = new AtomicReference<>();
   private final AtomicInteger status = new AtomicInteger(200);
+  private final AtomicLong responseDelayMillis = new AtomicLong();
+  private final boolean tls;
 
-  private TestJwksHttpsServer() throws Exception {
+  private TestJwksHttpsServer(boolean tls) throws Exception {
+    this.tls = tls;
     certificate.set(newCertificate());
     signingKey.set(SigningKey.generate("kid-1"));
     sslContextFactory = new SslContextFactory.Server();
@@ -74,7 +79,7 @@ public final class TestJwksHttpsServer implements AutoCloseable {
     sslContextFactory.setKeyStorePassword(KEYSTORE_PASSWORD);
     sslContextFactory.setKeyManagerPassword(KEYSTORE_PASSWORD);
     server = new Server();
-    connector = new ServerConnector(server, sslContextFactory);
+    connector = tls ? new ServerConnector(server, sslContextFactory) : new ServerConnector(server);
     connector.setHost("localhost");
     connector.setPort(0);
     server.addConnector(connector);
@@ -82,13 +87,21 @@ public final class TestJwksHttpsServer implements AutoCloseable {
   }
 
   public static TestJwksHttpsServer start() throws Exception {
-    final TestJwksHttpsServer jwksServer = new TestJwksHttpsServer();
+    return start(true);
+  }
+
+  public static TestJwksHttpsServer startPlainHttp() throws Exception {
+    return start(false);
+  }
+
+  private static TestJwksHttpsServer start(boolean tls) throws Exception {
+    final TestJwksHttpsServer jwksServer = new TestJwksHttpsServer(tls);
     jwksServer.server.start();
     return jwksServer;
   }
 
   public String getJwksUrl() {
-    return "https://localhost:" + connector.getLocalPort() + "/jwks";
+    return (tls ? "https" : "http") + "://localhost:" + connector.getLocalPort() + "/jwks";
   }
 
   /** @return the server's current self-signed certificate, i.e. the issuer's CA */
@@ -108,6 +121,11 @@ public final class TestJwksHttpsServer implements AutoCloseable {
   /** Makes the JWKS endpoint answer with the given HTTP status and an empty key set. */
   public void setStatus(int status) {
     this.status.set(status);
+  }
+
+  /** Makes the JWKS endpoint wait the given time before it answers, like a server still warming up. */
+  public void setResponseDelayMillis(long delayMillis) {
+    responseDelayMillis.set(delayMillis);
   }
 
   /** Re-issues the server certificate under a new self-signed CA, without restarting the server. */
@@ -171,6 +189,11 @@ public final class TestJwksHttpsServer implements AutoCloseable {
     @Override
     public boolean handle(Request request, Response response, Callback callback) {
       requests.incrementAndGet();
+      try {
+        Thread.sleep(responseDelayMillis.get());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
       final int responseStatus = status.get();
       response.setStatus(responseStatus);
       response.getHeaders().put(HttpHeader.CONTENT_TYPE, "application/json");

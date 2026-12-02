@@ -389,6 +389,8 @@ public class DefaultTokenAuthorityServiceTest {
     EasyMock.expect(config.getCredentialStoreType()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_TYPE).anyTimes();
     EasyMock.expect(config.getCredentialStoreAlgorithm()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_ALG).anyTimes();
     EasyMock.expect(config.getSelfSigningCertificateAlgorithm()).andReturn(GatewayConfig.DEFAULT_SELF_SIGNING_CERT_ALG).anyTimes();
+    EasyMock.expect(config.getJwksHttpConnectTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT).anyTimes();
+    EasyMock.expect(config.getJwksHttpReadTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT).anyTimes();
 
     MasterService ms = EasyMock.createMock(MasterService.class);
     EasyMock.expect(ms.getMasterSecret()).andReturn("horton".toCharArray()).atLeastOnce();
@@ -434,6 +436,8 @@ public class DefaultTokenAuthorityServiceTest {
     EasyMock.expect(config.getCredentialStoreType()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_TYPE).anyTimes();
     EasyMock.expect(config.getCredentialStoreAlgorithm()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_ALG).anyTimes();
     EasyMock.expect(config.getSelfSigningCertificateAlgorithm()).andReturn(GatewayConfig.DEFAULT_SELF_SIGNING_CERT_ALG).anyTimes();
+    EasyMock.expect(config.getJwksHttpConnectTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT).anyTimes();
+    EasyMock.expect(config.getJwksHttpReadTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT).anyTimes();
 
     MasterService ms = EasyMock.createMock(MasterService.class);
     EasyMock.expect(ms.getMasterSecret()).andReturn("horton".toCharArray()).atLeastOnce();
@@ -484,6 +488,8 @@ public class DefaultTokenAuthorityServiceTest {
     EasyMock.expect(config.getCredentialStoreType()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_TYPE).anyTimes();
     EasyMock.expect(config.getCredentialStoreAlgorithm()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_ALG).anyTimes();
     EasyMock.expect(config.getSelfSigningCertificateAlgorithm()).andReturn(GatewayConfig.DEFAULT_SELF_SIGNING_CERT_ALG).anyTimes();
+    EasyMock.expect(config.getJwksHttpConnectTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT).anyTimes();
+    EasyMock.expect(config.getJwksHttpReadTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT).anyTimes();
 
     MasterService ms = EasyMock.createMock(MasterService.class);
     EasyMock.expect(ms.getMasterSecret()).andReturn("invalid_password".toCharArray()).atLeastOnce();
@@ -534,6 +540,8 @@ public class DefaultTokenAuthorityServiceTest {
     EasyMock.expect(config.getCredentialStoreType()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_TYPE).anyTimes();
     EasyMock.expect(config.getCredentialStoreAlgorithm()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_ALG).anyTimes();
     EasyMock.expect(config.getSelfSigningCertificateAlgorithm()).andReturn(GatewayConfig.DEFAULT_SELF_SIGNING_CERT_ALG).anyTimes();
+    EasyMock.expect(config.getJwksHttpConnectTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT).anyTimes();
+    EasyMock.expect(config.getJwksHttpReadTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT).anyTimes();
 
     MasterService ms = EasyMock.createMock(MasterService.class);
     EasyMock.expect(ms.getMasterSecret()).andReturn("horton".toCharArray()).atLeastOnce();
@@ -584,6 +592,8 @@ public class DefaultTokenAuthorityServiceTest {
     EasyMock.expect(config.getCredentialStoreType()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_TYPE).anyTimes();
     EasyMock.expect(config.getCredentialStoreAlgorithm()).andReturn(GatewayConfig.DEFAULT_CREDENTIAL_STORE_ALG).anyTimes();
     EasyMock.expect(config.getSelfSigningCertificateAlgorithm()).andReturn(GatewayConfig.DEFAULT_SELF_SIGNING_CERT_ALG).anyTimes();
+    EasyMock.expect(config.getJwksHttpConnectTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT).anyTimes();
+    EasyMock.expect(config.getJwksHttpReadTimeoutMs()).andReturn(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT).anyTimes();
 
     MasterService ms = EasyMock.createMock(MasterService.class);
     EasyMock.expect(ms.getMasterSecret()).andReturn("horton".toCharArray()).atLeastOnce();
