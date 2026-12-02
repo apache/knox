@@ -116,6 +116,10 @@ public class DefaultTokenAuthorityService implements JWTokenAuthority, Service {
   private CloseableHttpClient jwksHttpClient;
   private boolean stopped;
 
+  /* Resolved in init(), see jwksTimeoutMs(); the defaults until then */
+  private int jwksConnectTimeoutMs = GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT;
+  private int jwksReadTimeoutMs = GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT;
+
   private char[] cachedSigningKeyPassphrase;
   private byte[] cachedSigningHmacSecret;
   private RSAPrivateKey signingKey;
@@ -345,7 +349,7 @@ public class DefaultTokenAuthorityService implements JWTokenAuthority, Service {
         final URL url = new URL(jwksUrl);
         final ResourceRetriever resourceRetriever = jwksTrust == null ? null
                 : new IssuerTrustResourceRetriever(jwksTrust,
-                JWKSourceBuilder.DEFAULT_HTTP_CONNECT_TIMEOUT, JWKSourceBuilder.DEFAULT_HTTP_READ_TIMEOUT,
+                jwksConnectTimeoutMs, jwksReadTimeoutMs,
                 JWKSourceBuilder.DEFAULT_HTTP_SIZE_LIMIT);
 
         final JWKSource<SecurityContext> jwksSource = jwksTrust == null
@@ -438,6 +442,10 @@ public class DefaultTokenAuthorityService implements JWTokenAuthority, Service {
       throw new ServiceLifecycleException("Alias or Keystore service is not set");
     }
     this.config = config;
+    jwksConnectTimeoutMs = jwksTimeoutMs(GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS,
+        config.getJwksHttpConnectTimeoutMs(), GatewayConfig.JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT);
+    jwksReadTimeoutMs = jwksTimeoutMs(GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS,
+        config.getJwksHttpReadTimeoutMs(), GatewayConfig.JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT);
     synchronized (this) {
       /* A reused instance must be able to serve again after a stop. */
       stopped = false;
@@ -541,8 +549,8 @@ public class DefaultTokenAuthorityService implements JWTokenAuthority, Service {
    * <p>
    * Apache HttpClient rather than Nimbus's default, which goes through
    * {@link java.net.HttpURLConnection} and leaves the socket without a host - see
-   * {@link HttpClientResourceRetriever}. Timeouts and size limit keep the Nimbus defaults the
-   * previous retriever used.
+   * {@link HttpClientResourceRetriever}. Timeouts come from the gateway configuration; the size
+   * limit keeps the Nimbus default the previous retriever used.
    */
   ResourceRetriever jwksResourceRetriever(ResourceRetriever configured) {
     return configured == null
@@ -559,12 +567,26 @@ public class DefaultTokenAuthorityService implements JWTokenAuthority, Service {
        * No in-client retries: Nimbus's retrying JWK source and, on the issuer-CA path,
        * IssuerTrustResourceRetriever already retry around this.
        */
-      jwksHttpClient = OidcHttpClients.pooled(JWKSourceBuilder.DEFAULT_HTTP_CONNECT_TIMEOUT,
-          JWKSourceBuilder.DEFAULT_HTTP_READ_TIMEOUT, OidcHttpClients.NO_RETRIES);
+      jwksHttpClient = OidcHttpClients.pooled(jwksConnectTimeoutMs,
+          jwksReadTimeoutMs, OidcHttpClients.NO_RETRIES);
     }
     return jwksHttpClient;
   }
 
+  /*
+   * A non-positive timeout is not a "platform default" here: HttpClient turns a connect timeout
+   * of zero or less into an unbounded connect and TLS handshake, and leaves the socket timeout
+   * at zero - an unbounded read - for a negative read timeout. A fetch hung that way holds the
+   * Nimbus JWK cache's load lock, so every other request on that JWKS URL waits out the cache
+   * refresh timeout and fails. Such a value is therefore ignored, with a warning, for the default.
+   */
+  static int jwksTimeoutMs(String property, int configured, int defaultValue) {
+    if (configured > 0) {
+      return configured;
+    }
+    LOG.ignoringNonPositiveJwksTimeout(property, configured, defaultValue);
+    return defaultValue;
+  }
 
   /* Snapshots first: the caches stay live for in-flight requests while this walks them. */
   private static void closeAll(Collection<JWKSource<SecurityContext>> sources) {

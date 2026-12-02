@@ -1298,6 +1298,16 @@ public class GatewayTestConfig extends Configuration implements GatewayConfig {
     return 0;
   }
 
+  @Override
+  public int getJwksHttpConnectTimeoutMs() {
+    return JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT;
+  }
+
+  @Override
+  public int getJwksHttpReadTimeoutMs() {
+    return JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT;
+  }
+
 
   @Override
   public Set<String> getIssuersWithIgnoredTypeHeader() {

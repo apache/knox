@@ -194,6 +194,14 @@ public interface GatewayConfig {
   String DELEGATION_SERVICE_LIST_MAX_PER_AUTHORITY = DELEGATION_SERVICE_PREFIX + "list.max.per.authority";
   int    DELEGATION_SERVICE_LIST_MAX_PER_AUTHORITY_DEFAULT = 10_000;
 
+  // JWK set retrieval HTTP client timeouts, in milliseconds; must be positive (see the getters).
+  // With the one retry the JWK source makes, the default worst case of 2 x (2 + 5) seconds stays
+  // below the default JWKS cache refresh timeout of 15 s.
+  String JWKS_HTTP_CONNECT_TIMEOUT_MS = "gateway.jwks.http.connect.timeout.ms";
+  int JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT = 2000;
+  String JWKS_HTTP_READ_TIMEOUT_MS = "gateway.jwks.http.read.timeout.ms";
+  int JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT = 5000;
+
   // KnoxIDF federated-OP back-channel (token exchange) HTTP client timeouts. Without these an
   // unresponsive external OP token endpoint pins the calling request thread indefinitely.
   String KNOXIDF_FEDERATED_OP_PREFIX = "gateway.knoxidf.federated.op.";
@@ -1221,6 +1229,22 @@ public interface GatewayConfig {
    * @return
    */
   long getJwksCacheRefreshTimeout();
+
+  /**
+   * The connect timeout of JWK set retrievals, in milliseconds, which also bounds the TLS
+   * handshake. Must be positive: zero or a negative value would disable the timeout, so it is
+   * ignored, with a warning, in favor of {@link #JWKS_HTTP_CONNECT_TIMEOUT_MS_DEFAULT}.
+   * @return jwks HTTP connect timeout
+   */
+  int getJwksHttpConnectTimeoutMs();
+
+  /**
+   * The read (socket) timeout of JWK set retrievals, in milliseconds. Must be positive: zero or a
+   * negative value would disable the timeout, so it is ignored, with a warning, in favor of
+   * {@link #JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT}.
+   * @return jwks HTTP read timeout
+   */
+  int getJwksHttpReadTimeoutMs();
 
   /**
    * Some JWT tokens could be missing typ header.
