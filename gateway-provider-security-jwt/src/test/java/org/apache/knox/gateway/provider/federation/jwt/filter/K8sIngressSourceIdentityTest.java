@@ -48,12 +48,24 @@ public class K8sIngressSourceIdentityTest {
 
   private static final String SPIFFE_HEADER = "x-dest-spiffe-id";
   private static final String SOURCE_SPIFFE_HEADER = "x-source-spiffe-id";
-  private static final String DEST_SPIFFE_VALUE = "spiffe://td/ns/ns/sa/dest-sa";
-  private static final String INGRESS = "spiffe://td/ns/istio-ingress/sa/gateway";
-  private static final String OTHER_INGRESS = "spiffe://td/ns/other-ingress/sa/other-gateway";
+  private static final String TRUST_DOMAIN = "td";
+  private static final String INGRESS_NAMESPACE = "istio-ingress";
+  private static final String INGRESS_SERVICE_ACCOUNT = "gateway";
+  private static final String DEST_SPIFFE_VALUE = spiffeId(TRUST_DOMAIN, "ns", "dest-sa");
+  private static final String INGRESS = spiffeId(TRUST_DOMAIN, INGRESS_NAMESPACE, INGRESS_SERVICE_ACCOUNT);
+  private static final String OTHER_INGRESS = spiffeId(TRUST_DOMAIN, "other-ingress", "other-gateway");
+  private static final String CALLER = spiffeId(TRUST_DOMAIN, "ns", "caller-sa");
   private static final String AUD = "https://svc.ns";
   private static final String OTHER_AUD = "https://svc.other-ns";
-  private static final String ACTOR_SUB = "system:serviceaccount:ns:some-caller";
+  /** An actor subject matching no source identity used here, so the comparison always rejects. */
+  private static final String UNMATCHED_ACTOR_SUB = "system:serviceaccount:ns:some-caller";
+  private static final String UNUSABLE_SOURCE_REASON = "Missing or unparseable source SPIFFE id in header";
+  private static final String ACTOR_MISMATCH_REASON = "does not match source SPIFFE id service account";
+
+  private static String spiffeId(final String trustDomain, final String namespace,
+      final String serviceAccount) {
+    return "spiffe://" + trustDomain + "/ns/" + namespace + "/sa/" + serviceAccount;
+  }
 
   private Auditor originalAuditor;
   private RecordingAuditor auditor;
@@ -100,9 +112,9 @@ public class K8sIngressSourceIdentityTest {
     return headers;
   }
 
-  /** A delegation token whose actor does not match any source identity used here. */
+  /** A delegation token whose actor matches no source identity used here. */
   private static JWT mismatchingActorToken(final String audience) {
-    return delegationTokenWithActClaim(actorChain(ACTOR_SUB), audience);
+    return delegationTokenWithActClaim(actorChain(UNMATCHED_ACTOR_SUB), audience);
   }
 
   private static AudienceValidationResult validate(final Map<String, String> params,
@@ -113,10 +125,16 @@ public class K8sIngressSourceIdentityTest {
   /** Rejected, and rejected by the actor-subject comparison rather than by some other check. */
   private static void assertActorSubjectMismatch(final AudienceValidationResult result) {
     assertFalse(result.message(), result.isValid());
-    assertTrue(result.message(), result.message().contains("does not match source SPIFFE id service account"));
+    assertTrue(result.message(), result.message().contains(ACTOR_MISMATCH_REASON));
   }
 
-  // ---- the comparison is skipped for a configured ingress identity ----
+  /** Rejected because the source header carried nothing a comparison could use. */
+  private static void assertUnusableSource(final AudienceValidationResult result) {
+    assertFalse(result.message(), result.isValid());
+    assertTrue(result.message(), result.message().startsWith(UNUSABLE_SOURCE_REASON));
+  }
+
+  // ---- which source identities are read as the ingress, and which are not ----
 
   @Test
   public void testActorSubjectCheckIsSkippedForAConfiguredIngressSource() throws Exception {
@@ -125,10 +143,7 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testActorSubjectCheckStillRunsForANonIngressSource() throws Exception {
-    final AudienceValidationResult result =
-        validate(params(true, INGRESS), "spiffe://td/ns/ns/sa/caller-sa", mismatchingActorToken(AUD));
-    assertFalse(result.isValid());
-    assertTrue(result.message(), result.message().contains("does not match source SPIFFE id service account"));
+    assertActorSubjectMismatch(validate(params(true, INGRESS), CALLER, mismatchingActorToken(AUD)));
   }
 
   @Test
@@ -144,7 +159,7 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testTheMatchIsCaseInsensitive() throws Exception {
-    assertTrue(validate(params(true, INGRESS), "spiffe://TD/ns/Istio-Ingress/sa/Gateway",
+    assertTrue(validate(params(true, INGRESS), spiffeId("TD", "Istio-Ingress", "Gateway"),
         mismatchingActorToken(AUD)).isValid());
   }
 
@@ -152,19 +167,19 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testADifferentNamespaceIsNotTheIngress() throws Exception {
-    assertActorSubjectMismatch(validate(params(true, INGRESS), "spiffe://td/ns/elsewhere/sa/gateway",
+    assertActorSubjectMismatch(validate(params(true, INGRESS), spiffeId(TRUST_DOMAIN, "elsewhere", INGRESS_SERVICE_ACCOUNT),
         mismatchingActorToken(AUD)));
   }
 
   @Test
   public void testADifferentServiceAccountIsNotTheIngress() throws Exception {
-    assertActorSubjectMismatch(validate(params(true, INGRESS), "spiffe://td/ns/istio-ingress/sa/someone-else",
+    assertActorSubjectMismatch(validate(params(true, INGRESS), spiffeId(TRUST_DOMAIN, INGRESS_NAMESPACE, "someone-else"),
         mismatchingActorToken(AUD)));
   }
 
   @Test
   public void testADifferentTrustDomainIsNotTheIngressByDefault() throws Exception {
-    assertActorSubjectMismatch(validate(params(true, INGRESS), "spiffe://other-td/ns/istio-ingress/sa/gateway",
+    assertActorSubjectMismatch(validate(params(true, INGRESS), spiffeId("other-td", INGRESS_NAMESPACE, INGRESS_SERVICE_ACCOUNT),
         mismatchingActorToken(AUD)));
   }
 
@@ -172,36 +187,31 @@ public class K8sIngressSourceIdentityTest {
   public void testADifferentTrustDomainIsTheIngressWhenTheSkipIsOn() throws Exception {
     final Map<String, String> params = params(true, INGRESS);
     params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM, "true");
-    assertTrue(validate(params, "spiffe://other-td/ns/istio-ingress/sa/gateway",
+    assertTrue(validate(params, spiffeId("other-td", INGRESS_NAMESPACE, INGRESS_SERVICE_ACCOUNT),
         mismatchingActorToken(AUD)).isValid());
   }
 
+  // The exemption reads the source identity, so a header carrying nothing usable fails the
+  // request on that alone and is never mistaken for the ingress. Three ways it can be unusable:
+
   @Test
-  public void testAnAbsentSourceHeaderIsNotTheIngress() throws Exception {
-    final AudienceValidationResult result = validate(params(true, INGRESS), null, mismatchingActorToken(AUD));
-    assertFalse(result.isValid());
-    assertTrue(result.message(), result.message().contains("source SPIFFE id"));
+  public void testAnAbsentSourceHeaderValueIsUnusableAndFailsTheRequest() throws Exception {
+    assertUnusableSource(validate(params(true, INGRESS), null, mismatchingActorToken(AUD)));
   }
 
   @Test
-  public void testAnUnparseableSourceHeaderIsNotTheIngress() throws Exception {
-    final AudienceValidationResult result =
-        validate(params(true, INGRESS), "not-a-spiffe-id", mismatchingActorToken(AUD));
-    assertFalse(result.isValid());
-    assertTrue(result.message(),
-        result.message().startsWith("Missing or unparseable source SPIFFE id in header"));
+  public void testAnUnparseableSourceHeaderValueIsUnusableAndFailsTheRequest() throws Exception {
+    assertUnusableSource(validate(params(true, INGRESS), "not-a-spiffe-id", mismatchingActorToken(AUD)));
   }
 
   @Test
-  public void testASourceHeaderArrivingTwiceIsNotTheIngress() throws Exception {
-    final AudienceValidationResult result = init(params(true, INGRESS)).validate(
+  public void testASourceHeaderArrivingTwiceIsUnusableAndFailsTheRequest() throws Exception {
+    assertUnusableSource(init(params(true, INGRESS)).validate(
         requestWithHeaders(headers(INGRESS), Collections.singleton(SOURCE_SPIFFE_HEADER)),
-        mismatchingActorToken(AUD), null);
-    assertFalse(result.isValid());
-    assertTrue(result.message(), result.message().contains("source SPIFFE id"));
+        mismatchingActorToken(AUD), null));
   }
 
-  // ---- the exemption skips exactly one check ----
+  // ---- every other comparison still runs for an exempted request ----
 
   @Test
   public void testAnIngressSourceDoesNotSkipTheDestinationComparison() throws Exception {
@@ -211,6 +221,8 @@ public class K8sIngressSourceIdentityTest {
     // Rejected on the destination, not on the comparison the exemption skipped.
     assertTrue(result.message(), result.message().contains("does not match the destination"));
   }
+
+  // ---- the act claim is read only to make the comparison, so the skip covers it ----
 
   @Test
   public void testAnUnreadableActClaimIsAcceptedForAnIngressSource() throws Exception {
@@ -222,7 +234,7 @@ public class K8sIngressSourceIdentityTest {
   public void testAnUnreadableActClaimIsStillRejectedForANonIngressSource() throws Exception {
     final JWT token = delegationTokenWithActClaim("opaque-string", AUD);
     final AudienceValidationResult result =
-        validate(params(true, INGRESS), "spiffe://td/ns/ns/sa/caller-sa", token);
+        validate(params(true, INGRESS), CALLER, token);
     assertFalse(result.isValid());
     assertTrue(result.message(), result.message().contains("not a JSON object"));
   }
@@ -246,10 +258,10 @@ public class K8sIngressSourceIdentityTest {
     params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, INGRESS);
     params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, "true");
     assertTrue(validate(params, INGRESS, mismatchingActorToken(AUD)).isValid());
-    assertTrue(validate(params, "spiffe://td/ns/ns/sa/caller-sa", mismatchingActorToken(AUD)).isValid());
+    assertTrue(validate(params, CALLER, mismatchingActorToken(AUD)).isValid());
   }
 
-  // ---- the skip is audited ----
+  // ---- the skip is audited; the two-skip combination is in the validator's audit test ----
 
   @Test
   public void testTheSkipIsRecordedWithTheSourceIdentity() throws Exception {
@@ -262,7 +274,7 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testNothingIsRecordedAsSkippedForANonIngressSource() throws Exception {
-    final String caller = "spiffe://td/ns/ns/sa/some-caller";
+    final String caller = spiffeId(TRUST_DOMAIN, "ns", "some-caller");
     assertTrue(validate(params(true, INGRESS), caller,
         delegationTokenWithActClaim(actorChain("system:serviceaccount:ns:some-caller"), AUD)).isValid());
 
@@ -273,7 +285,9 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testInitThrowsOnAnUnparseableIdentityEntry() {
-    assertThrows(ServletException.class, () -> init(params(true, "not-a-spiffe-id")));
+    final ServletException e = assertThrows(ServletException.class, () -> init(params(true, "not-a-spiffe-id")));
+    assertTrue(e.getMessage(),
+        e.getMessage().contains(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM));
   }
 
   @Test
@@ -286,7 +300,9 @@ public class K8sIngressSourceIdentityTest {
 
   @Test
   public void testInitValidatesTheIdentityListEvenWhenTheExemptionIsOff() {
-    assertThrows(ServletException.class, () -> init(params(false, "not-a-spiffe-id")));
+    final ServletException e = assertThrows(ServletException.class, () -> init(params(false, "not-a-spiffe-id")));
+    assertTrue(e.getMessage(),
+        e.getMessage().contains(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM));
   }
 
   @Test

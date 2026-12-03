@@ -193,6 +193,53 @@ Both parameters below default to the behavior described elsewhere on this page a
 
 `request.audience.k8s.enforce.act.sub.except.for.ingress.source` exists for the ingress topology described above. With it enabled, a delegation token that has been stolen and replayed through the ingress is accepted at the destination its `aud` names, whatever service presents it: the binding between a delegation token and the service account that exchanged for it no longer holds for requests arriving that way. Destination binding still holds, so a stolen token is still usable only where it was already addressed. Requiring that an externally addressed token arrive through the ingress, and an internally addressed one not, would mitigate this vulnerability.
 
+##### The audit record this validator writes #####
+
+This validator writes one `audience-validation` audit record per request whose token carried an audience to check. See [Audit](config_audit.md) for the record's columns and for when the check runs relative to the rest of token validation. The record's LOGGING_MESSAGE carries a space-separated list of
+`name=value` fields in LOGGING_MESSAGE. A value containing whitespace or a double
+quote is wrapped in double quotes; any value is capped at 512 characters with a
+trailing `...`, and line-breaking characters within it are replaced with `?`, so
+that a value taken from a request or a token cannot forge or flood log lines.
+
+Which fields appear is itself information, by one convention:
+
+* A **request context** field appears whenever the header it reads is *configured*
+  on the provider, and is omitted only when that header is not configured. It
+  carries the value the check used when the header was usable, and the value that
+  arrived when it was not; an empty value means nothing arrived at all. Presence
+  therefore says "this deployment configured this input", not "this request
+  supplied it".
+* A **token** field appears when its claim exists on the token and is omitted when
+  it does not.
+* An **outcome** field appears only when it applies.
+
+Field                  | Description
+-----------------------|-----------
+event_type             | `delegated_audience_check` for a token carrying an `act` claim, `audience_check` for one without.
+token_id               | The `knox.id` claim, truncated for display. Empty for a token Knox did not mint.
+token_jti              | The `jti` claim, or `sha256:` followed by sixteen hex characters of the SHA-256 of the token's signature when the token carries no `jti`. Knox sets no `jti`, so a Knox-minted token always takes the fallback. Searching for `token_id=` finds tokens Knox did not mint, `token_jti=sha256:` finds tokens whose issuer set no `jti`, and both on one line means neither identifier was available.
+sub                    | The token's subject.
+act_chain              | The token's actor chain, most recent actor first. Token field, so present only for a delegation token.
+act_unreadable         | The raw `act` claim, when the claim is present but no actor chain can be read from it, so that what the corrupt value held is recoverable. An absent claim omits `act_chain` altogether, so an empty `act_chain` already means the claim was present and unreadable.
+aud                    | The `aud` claim as presented, comma-joined. Empty when the token carries none.
+dest_service           | The destination server-name header's value. Request context field.
+dest_spiffe_id         | The destination SPIFFE-id header's value. Request context field.
+dest_path              | The trusted request path: the normalized value that was compared when the path header was usable, and the raw value that arrived when it was not. Request context field. Any query string or fragment is removed, since those can carry credentials; note that a value configured to arrive as a full URL is not otherwise reduced, so userinfo in one would be recorded.
+dest_url               | The trusted request URL, present when the path header is configured *and* `request.audience.k8s.path.header.from.url` is true, that being the configuration in which the header's value is the whole URL. Query string and fragment removed.
+source_spiffe_id       | The source SPIFFE-id header's value, identifying the calling workload. Request context field.
+skipped                | Comparisons the check could not make, comma-joined: `dest_service_name` and `act_sub_source_match`. Outcome field, so absent when nothing was skipped. Each value is produced by one of the relaxations described under Relaxations above; both can appear on one record.
+reason                 | On failure only. A stable code, today always `audience_invalid`.
+detail                 | On failure only. The validator's own rejection message.
+
+The inbound request path is not a message field: it is already this record's
+RESOURCE_NAME column.
+
+Every value above is read before the token's signature was verified. A request
+that produced a record with OUTCOME `success` can still be rejected afterwards,
+and such a rejection is recorded under ACTION `authentication` only for a
+delegation token; for a token with no `act` claim, this record is the only one
+the request leaves.
+
 ##### Prerequisites #####
 
 Each of the four header parameters below (destination SPIFFE-id, server-name, path, and source SPIFFE-id) names a header this validator trusts at face value, with no independent verification. Every one of them **must** be populated only by a component upstream of Knox that is trusted to set or overwrite it correctly with a value it independently determined, never a header an untrusted caller could set or influence. If that guarantee does not hold for a configured header, an untrusted caller controls the corresponding side of the comparison, and the destination binding this validator provides is defeated. Establishing that guarantee is the responsibility of the deployment's network/ingress layer, not something this validator can check.

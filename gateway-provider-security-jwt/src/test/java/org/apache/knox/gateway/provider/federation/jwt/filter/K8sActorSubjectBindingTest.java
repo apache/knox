@@ -211,6 +211,17 @@ public class K8sActorSubjectBindingTest {
   }
 
   @Test
+  public void testSourceHeaderUnparseableIsAcceptedWhenActSubCheckDisabled() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    final K8sDestinationAudienceValidator validator = init(params);
+    final Map<String, String> headers = baseHeaders();
+    headers.put(SOURCE_SPIFFE_HEADER, "not-a-spiffe-id");
+    assertTrue(validator.validate(requestWithHeaders(headers),
+        delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null).isValid());
+  }
+
+  @Test
   public void testSourceHeaderMissingFailsWhenTheActSubCheckWillRun() throws Exception {
     final Map<String, String> params = baseParams();
     params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
@@ -261,17 +272,6 @@ public class K8sActorSubjectBindingTest {
         delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), "https://svc"), null);
     assertFalse(result.isValid());
     assertTrue(result.message(), result.message().contains("no source SPIFFE id is available"));
-  }
-
-  @Test
-  public void testSourceHeaderUnparseableIsAcceptedWhenActSubCheckDisabled() throws Exception {
-    final Map<String, String> params = baseParams();
-    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
-    final K8sDestinationAudienceValidator validator = init(params);
-    final Map<String, String> headers = baseHeaders();
-    headers.put(SOURCE_SPIFFE_HEADER, "not-a-spiffe-id");
-    assertTrue(validator.validate(requestWithHeaders(headers),
-        delegationTokenWithActClaim(actorChain(MATCHING_ACTOR_SUB), AUD), null).isValid());
   }
 
   @Test

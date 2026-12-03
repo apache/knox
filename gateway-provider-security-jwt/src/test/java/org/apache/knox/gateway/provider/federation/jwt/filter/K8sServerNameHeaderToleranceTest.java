@@ -24,6 +24,7 @@ import static org.junit.Assert.assertTrue;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import jakarta.servlet.ServletException;
@@ -53,9 +54,11 @@ public class K8sServerNameHeaderToleranceTest {
   private static final String NAMESPACE = "analytics";
   private static final String DEST_SPIFFE_VALUE = "spiffe://td/ns/" + NAMESPACE + "/sa/reporting";
   private static final String DEST_FQDN = "reporting-svc." + NAMESPACE + ".svc.cluster.local";
-  private static final String SAME_NAMESPACE_OTHER_SERVICE = "https://other-svc." + NAMESPACE;
-  private static final String SAME_NAMESPACE_SAME_SERVICE = "https://reporting-svc." + NAMESPACE;
-  private static final String OTHER_NAMESPACE = "https://reporting-svc.other-ns";
+  /** Names the destination's namespace, but a different service than DEST_FQDN. */
+  private static final String AUD_OTHER_SERVICE = "https://other-svc." + NAMESPACE;
+  /** Names both the destination's namespace and the service DEST_FQDN carries. */
+  private static final String AUD_MATCHING_SERVICE = "https://reporting-svc." + NAMESPACE;
+  private static final String AUD_OTHER_NAMESPACE = "https://reporting-svc.other-ns";
 
   private Auditor originalAuditor;
   private RecordingAuditor auditor;
@@ -107,84 +110,87 @@ public class K8sServerNameHeaderToleranceTest {
 
   @Test
   public void testAbsentHeaderSkipsTheServiceNameComparison() throws Exception {
-    assertTrue(validate(params(true), headers(null), SAME_NAMESPACE_OTHER_SERVICE).isValid());
+    assertTrue(validate(params(true), headers(null), AUD_OTHER_SERVICE).isValid());
   }
 
   @Test
   public void testUnparseableHeaderSkipsTheServiceNameComparison() throws Exception {
-    assertTrue(validate(params(true), headers("10.42.0.17"), SAME_NAMESPACE_OTHER_SERVICE).isValid());
+    assertTrue(validate(params(true), headers("10.42.0.17"), AUD_OTHER_SERVICE).isValid());
   }
 
   @Test
   public void testEmptyHeaderSkipsTheServiceNameComparison() throws Exception {
-    assertTrue(validate(params(true), headers(""), SAME_NAMESPACE_OTHER_SERVICE).isValid());
+    assertTrue(validate(params(true), headers(""), AUD_OTHER_SERVICE).isValid());
   }
 
   @Test
   public void testHeaderCarriedTwiceSkipsTheServiceNameComparison() throws Exception {
-    final JWT token = delegationToken(SAME_NAMESPACE_OTHER_SERVICE);
+    final JWT token = delegationToken(AUD_OTHER_SERVICE);
     assertTrue(init(params(true)).validate(
         requestWithHeaders(headers(DEST_FQDN), Collections.singleton(SERVER_NAME_HEADER)),
         token, null).isValid());
   }
 
-  // ---- what the skip does not give up ----
+  // ---- every other comparison still runs when the service name is skipped ----
 
   @Test
   public void testASkippedHeaderStillLeavesTheNamespaceCompared() throws Exception {
-    final AudienceValidationResult result = validate(params(true), headers(null), OTHER_NAMESPACE);
+    final AudienceValidationResult result = validate(params(true), headers(null), AUD_OTHER_NAMESPACE);
     assertFalse(result.isValid());
     // Rejected on the namespace the other source still supplies, not on the skipped service name.
     assertTrue(result.message(), result.message().contains("does not match the destination"));
   }
 
   @Test
-  public void testASkippedHeaderLeavesNothingForTheAgreementCheckToReject() throws Exception {
-    assertTrue(validate(params(true), headers("10.42.0.17"), SAME_NAMESPACE_SAME_SERVICE).isValid());
+  public void testASkippedHeaderIsNoSourceOfANamespaceAndSoCannotDisagree() throws Exception {
+    // The skipped header would have supplied a second namespace. It supplies none, so the
+    // two-source agreement check has nothing to compare and cannot reject on it.
+    assertTrue(validate(params(true), headers("10.42.0.17"), AUD_MATCHING_SERVICE).isValid());
   }
 
   @Test
-  public void testAUsableHeaderIsStillComparedWhenToleranceIsOn() throws Exception {
+  public void testAUsableHeaderStillHasItsServiceNameComparedWhenToleranceIsOn() throws Exception {
+    // The tolerance skips only an unusable value. This one parses, so the service name it carries
+    // is compared as it always was, and an aud naming a different service is rejected.
     final AudienceValidationResult result =
-        validate(params(true), headers(DEST_FQDN), SAME_NAMESPACE_OTHER_SERVICE);
+        validate(params(true), headers(DEST_FQDN), AUD_OTHER_SERVICE);
     assertFalse(result.isValid());
     assertTrue(result.message(), result.message().contains("does not match the destination"));
   }
 
-  // ---- the default is unchanged ----
+  // ---- with the parameter off, nothing about an unusable header changes ----
+  //
+  // That an unusable server name rejects at all is K8sDestinationAudienceValidatorTest's, and
+  // predates this parameter. What is new is only that setting it false explicitly behaves the
+  // same as never setting it, so one test covers it.
 
   @Test
-  public void testAbsentHeaderRejectsWithItsExistingMessageWhenToleranceIsOff() throws Exception {
-    final AudienceValidationResult result =
-        validate(params(false), headers(null), SAME_NAMESPACE_OTHER_SERVICE);
-    assertFalse(result.isValid());
-    assertTrue(result.message(), result.message().startsWith(
-        "Missing or unparseable destination server name in header " + SERVER_NAME_HEADER));
+  public void testSettingToleranceFalseRejectsExactlyAsLeavingItUnsetDoes() throws Exception {
+    final Map<String, String> explicitlyOff = params(false);
+    explicitlyOff.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "false");
+
+    for (final Map<String, String> params : List.of(params(false), explicitlyOff)) {
+      final AudienceValidationResult result = validate(params, headers("10.42.0.17"), AUD_OTHER_SERVICE);
+      assertFalse(result.isValid());
+      assertTrue(result.message(), result.message().startsWith(
+          "Missing or unparseable destination server name in header " + SERVER_NAME_HEADER));
+    }
   }
 
-  @Test
-  public void testUnparseableHeaderRejectsWhenToleranceIsOff() throws Exception {
-    final AudienceValidationResult result =
-        validate(params(false), headers("10.42.0.17"), SAME_NAMESPACE_OTHER_SERVICE);
-    assertFalse(result.isValid());
-    assertTrue(result.message(), result.message().startsWith(
-        "Missing or unparseable destination server name in header " + SERVER_NAME_HEADER));
-  }
-
-  // ---- the skip is audited ----
+  // ---- the skip is audited; the two-skip combination is in the validator's audit test ----
 
   @Test
   public void testTheSkipIsRecordedWithTheAudience() throws Exception {
-    assertTrue(validate(params(true), headers(null), SAME_NAMESPACE_OTHER_SERVICE).isValid());
+    assertTrue(validate(params(true), headers(null), AUD_OTHER_SERVICE).isValid());
 
     final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(" aud=" + SAME_NAMESPACE_OTHER_SERVICE + " "));
+    assertTrue(message, message.contains(" aud=" + AUD_OTHER_SERVICE + " "));
     assertTrue(message, message.endsWith(" skipped=dest_service_name"));
   }
 
   @Test
   public void testNothingIsRecordedAsSkippedWhenTheHeaderIsUsable() throws Exception {
-    validate(params(true), headers(DEST_FQDN), SAME_NAMESPACE_SAME_SERVICE);
+    validate(params(true), headers(DEST_FQDN), AUD_MATCHING_SERVICE);
 
     assertFalse(auditor.entries.get(0).message(), auditor.entries.get(0).message().contains("skipped"));
   }
@@ -211,8 +217,4 @@ public class K8sServerNameHeaderToleranceTest {
         .contains(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM));
   }
 
-  @Test
-  public void testInitSucceedsWithBothRequiredHeadersConfigured() throws Exception {
-    init(params(true));
-  }
 }

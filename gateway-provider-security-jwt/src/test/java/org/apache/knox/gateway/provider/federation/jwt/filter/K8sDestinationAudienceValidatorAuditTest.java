@@ -22,6 +22,7 @@ import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudience
 import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.withAttributes;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.util.Collections;
@@ -105,16 +106,26 @@ public class K8sDestinationAudienceValidatorAuditTest {
   }
 
   /**
-   * The message with the token_jti digest replaced by a placeholder: these tokens are mocks, so
-   * the fallback digest is of whatever their serialized form is. {@link #assertStableJti} pins its
-   * shape instead.
+   * The message with the token_jti field removed, so the expected strings below neither repeat the
+   * per-run digest nor depend on where in the record it sits. Fails if the field is absent, so
+   * dropping it cannot go unnoticed. {@link #assertJtiMatchesSignatureDigest} checks the value.
    */
-  private static String withStableJti(final String message) {
-    return message == null ? null : message.replaceAll("token_jti=\\S+", "token_jti=<jti>");
+  private static String removeJti(final String message) {
+    final String without = message.replaceFirst(" token_jti=\\S+", "");
+    assertNotEquals("expected a token_jti field: " + message, message, without);
+    return without;
   }
 
-  private static void assertStableJti(final String message) {
+  /** These tokens are mocks, so the digest is of whatever their serialized form is. */
+  private static void assertJtiMatchesSignatureDigest(final String message) {
     assertTrue(message, message.matches(".*token_jti=sha256:[0-9a-f]{16}( .*|$)"));
+  }
+
+  /** The whole record, with the digest checked separately and then dropped. */
+  private void assertMessage(final String expected) {
+    assertEquals(1, auditor.entries.size());
+    assertJtiMatchesSignatureDigest(auditor.entries.get(0).message());
+    assertEquals(expected, removeJti(auditor.entries.get(0).message()));
   }
 
   private static Map<String, String> serverNameHeader(final String value) {
@@ -122,6 +133,13 @@ public class K8sDestinationAudienceValidatorAuditTest {
     headers.put(SERVER_NAME_HEADER, value);
     return headers;
   }
+
+  // ---- the record on each outcome, asserted whole, for both token kinds ----
+  //
+  // The record's shape is a function of the token kind, the outcome, and which headers are
+  // configured -- not of which check failed, since every failure differs only in detail. These
+  // four plus the configured-header section below are therefore the whole matrix; asserting each
+  // message in full is what pins the absence of a field as well as its presence.
 
   @Test
   public void testAcceptedDelegatedTokenIsAudited() throws Exception {
@@ -131,23 +149,21 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertTrue(serverNameValidator().validate(request, token, null).isValid());
 
-    assertEquals(1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(Action.AUDIENCE_VALIDATION, entry.action());
     // the source URL without its query string
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.SUCCESS, entry.outcome());
-    assertStableJti(entry.message());
-    assertEquals("event_type=delegated_audience_check token_id= token_jti=<jti> sub=alice"
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine aud=https://" + DEST_SERVICE
-        + " dest_service=" + DEST_SERVICE, withStableJti(entry.message()));
+        + " dest_service=" + DEST_SERVICE);
     assertEquals(new JwtRequestAuditing.Destination(DEST_SERVICE, null, REQUEST_URI),
         request.getAttribute(JwtRequestAuditing.DESTINATION_ATTRIBUTE));
   }
 
   @Test
-  public void testAudienceMismatchIsAuditedWithReason() throws Exception {
+  public void testRejectedDelegatedTokenIsAuditedWithReason() throws Exception {
     final HttpServletRequest request = request(serverNameHeader(DEST_SERVICE));
     final JWT token = token("alice", actorChain("spiffe://td/ns/engines/sa/engine"),
         "https://other-service.platform.svc.cluster.local");
@@ -155,218 +171,213 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final AudienceValidationResult result = serverNameValidator().validate(request, token, null);
     assertFalse(result.isValid());
 
-    assertEquals(1, auditor.entries.size());
-    final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertEquals(Action.AUDIENCE_VALIDATION, entry.action());
-    assertEquals(ActionOutcome.FAILURE, entry.outcome());
-    assertEquals("event_type=delegated_audience_check token_id= token_jti=<jti> sub=alice"
+    assertEquals(ActionOutcome.FAILURE, auditor.entries.get(0).outcome());
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine"
         + " aud=https://other-service.platform.svc.cluster.local dest_service=" + DEST_SERVICE
-        + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()),
-        withStableJti(entry.message()));
+        + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()));
   }
 
   @Test
-  public void testNestedActorChainIsAuditedMostRecentActorFirst() throws Exception {
-    final HttpServletRequest request = request(serverNameHeader(DEST_SERVICE));
-    // svc-c acted for svc-b, which acted for svc-a, which acted for alice
-    final JWT token = token("alice", actorChain("svc-c", "svc-b", "svc-a"), "https://" + DEST_SERVICE);
-
-    assertTrue(serverNameValidator().validate(request, token, null).isValid());
-
-    assertEquals(1, auditor.entries.size());
-    final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(" sub=alice act_chain=svc-c<-svc-b<-svc-a "));
-  }
-
-  @Test
-  public void testTokenWithoutActClaimIsAuditedUnderItsOwnEventType() throws Exception {
-    final HttpServletRequest request = request(serverNameHeader(DEST_SERVICE));
+  public void testAcceptedTokenWithoutActClaimIsAudited() throws Exception {
     final JWT token = token("alice", null, "https://" + DEST_SERVICE);
 
-    assertTrue(serverNameValidator().validate(request, token, null).isValid());
+    assertTrue(serverNameValidator()
+        .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
-    assertEquals(1, auditor.entries.size());
-    final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertEquals(Action.AUDIENCE_VALIDATION, entry.action());
-    assertEquals(ActionOutcome.SUCCESS, entry.outcome());
-    assertEquals("event_type=audience_check token_id= token_jti=<jti> sub=alice"
-        + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE,
-        withStableJti(entry.message()));
+    assertEquals(ActionOutcome.SUCCESS, auditor.entries.get(0).outcome());
+    // No act_chain: such a token carries no actor, so the field is omitted rather than empty.
+    assertMessage("event_type=audience_check token_id= sub=alice"
+        + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
 
   @Test
-  public void testTheInboundPathIsTheResourceNameRatherThanAField() throws Exception {
-    final HttpServletRequest request = request(serverNameHeader(DEST_SERVICE));
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
+  public void testRejectedTokenWithoutActClaimIsAuditedWithReason() throws Exception {
+    final JWT token = token("alice", null, "https://other-service.platform.svc.cluster.local");
 
-    serverNameValidator().validate(request, token, null);
+    final AudienceValidationResult result = serverNameValidator()
+        .validate(request(serverNameHeader(DEST_SERVICE)), token, null);
+    assertFalse(result.isValid());
 
-    final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertEquals(SOURCE_URI, entry.resourceName());
-    assertFalse(entry.message(), entry.message().contains(" path="));
+    assertEquals(ActionOutcome.FAILURE, auditor.entries.get(0).outcome());
+    assertMessage("event_type=audience_check token_id= sub=alice"
+        + " aud=https://other-service.platform.svc.cluster.local dest_service=" + DEST_SERVICE
+        + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()));
   }
 
+  // ---- a request-context field is written when its header is configured, whatever arrived ----
+
   @Test
-  public void testTheTrustedPathIsRecordedWhenItsHeaderIsConfigured() throws Exception {
+  public void testEveryConfiguredHeaderIsRecordedWithTheValueThatWasCompared() throws Exception {
     final Map<String, String> params = new HashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
     params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
     final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
-    headers.put(PATH_HEADER, "/api/v1/secrets?token=secret");
+    headers.put(SPIFFE_HEADER, "spiffe://td/ns/platform/sa/dest");
+    headers.put(PATH_HEADER, "/api/v1/secrets");
+    headers.put(SOURCE_SPIFFE_HEADER, "spiffe://td/ns/callers/sa/caller");
     final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE + "/api/v1/secrets");
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(" dest_path=/api/v1/secrets"));
-    assertFalse(message, message.contains("token=secret"));
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
+        + " dest_spiffe_id=spiffe://td/ns/platform/sa/dest dest_path=/api/v1/secrets"
+        + " source_spiffe_id=spiffe://td/ns/callers/sa/caller");
   }
 
   @Test
-  public void testTheTrustedPathRecordsWhatArrivedWhenItCouldNotBeUsed() throws Exception {
+  public void testConfiguredButAbsentHeaderIsAuditedEmptyAndPathQueryIsDropped() throws Exception {
+    final Map<String, String> params = new HashMap<>();
+    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
+    headers.put(PATH_HEADER, "/api/v1/secrets?token=secret");
+    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE + "/api/v1/secrets");
+
+    validator(params).validate(request(headers), token, null);
+
+    // The SPIFFE-id and source headers are configured and absent, so each is written empty rather
+    // than omitted; the path's query string is dropped since it can carry credentials.
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
+        + " dest_spiffe_id= dest_path=/api/v1/secrets source_spiffe_id="
+        + " reason=audience_invalid "
+        + JwtRequestAuditing.field("detail", "Missing or unparseable destination SPIFFE id in header "
+            + SPIFFE_HEADER + ": "));
+  }
+
+  @Test
+  public void testAnUnconfiguredHeaderIsOmittedAltogether() throws Exception {
+    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
+
+    assertTrue(serverNameValidator()
+        .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
+
+    // Only the server-name header is configured, so no dest_spiffe_id, dest_path, dest_url or
+    // source_spiffe_id field exists at all -- the whole-message assertion is what proves it.
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
+  }
+
+  @Test
+  public void testTheTrustedPathRecordsWhatArrivedWhenItWasNotUsed() throws Exception {
     final Map<String, String> params = new HashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
     params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
     final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
     headers.put(PATH_HEADER, "/api/../v1");
+    // A wildcard aud entry, so the path is never compared and its unusable value cannot fail the
+    // request; the record still shows what arrived.
     final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
 
-    validator(params).validate(request(headers), token, null);
+    assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(" dest_path=/api/../v1"));
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE
+        + " dest_path=/api/../v1");
   }
 
   @Test
-  public void testTheTrustedPathIsEmptyWhenItsConfiguredHeaderIsAbsent() throws Exception {
+  public void testTheTrustedPathRecordsWhatArrivedWhenItFailedTheRequest() throws Exception {
     final Map<String, String> params = new HashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
     params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
+    final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
+    headers.put(PATH_HEADER, "/api/../v1");
+    // This entry specifies a path, so the unusable header does fail the request.
+    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE + "/api/v1");
 
-    validator(params).validate(request(serverNameHeader(DEST_SERVICE)), token, null);
+    final AudienceValidationResult result = validator(params).validate(request(headers), token, null);
+    assertFalse(result.isValid());
 
-    assertTrue(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().endsWith(" dest_path="));
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + "/api/v1 dest_service=" + DEST_SERVICE
+        + " dest_path=/api/../v1 reason=audience_invalid "
+        + JwtRequestAuditing.field("detail", result.message()));
   }
 
   @Test
-  public void testTheTrustedPathIsOmittedWhenItsHeaderIsNotConfigured() throws Exception {
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
-
-    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-
-    assertFalse(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().contains("dest_path"));
-  }
-
-  @Test
-  public void testTheTrustedUrlIsRecordedOnlyWhenThePathComesFromOne() throws Exception {
+  public void testTheTrustedUrlIsRecordedWhenThePathComesFromOne() throws Exception {
     final Map<String, String> params = new HashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
     params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
     params.put(K8sDestinationAudienceValidator.PATH_HEADER_FROM_URL_PARAM, "true");
     final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
-    headers.put(PATH_HEADER, "https://gateway.example.com/api/v1/secrets?token=secret");
+    headers.put(PATH_HEADER, "https://gateway.example.com/api/v1/secrets?page=2");
     final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE + "/api/v1/secrets");
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(" dest_path=/api/v1/secrets"));
-    assertTrue(message, message.contains(" dest_url=https://gateway.example.com/api/v1/secrets"));
-    assertFalse(message, message.contains("token=secret"));
-    // With from.url left at its default the same header is a bare path, so there is no URL.
-    params.remove(K8sDestinationAudienceValidator.PATH_HEADER_FROM_URL_PARAM);
-    auditor.entries.clear();
-    validator(params).validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-    assertFalse(auditor.entries.get(0).message(), auditor.entries.get(0).message().contains("dest_url"));
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
+        + " dest_path=/api/v1/secrets dest_url=https://gateway.example.com/api/v1/secrets");
+  }
+
+  // dest_url's absence when the path is a bare path is covered by every other test here, each of
+  // which asserts the whole message with path.header.from.url left at its default.
+
+  // ---- the token's own fields ----
+
+  @Test
+  public void testNestedActorChainIsAuditedMostRecentActorFirst() throws Exception {
+    // svc-c acted for svc-b, which acted for svc-a, which acted for alice
+    final JWT token = token("alice", actorChain("svc-c", "svc-b", "svc-a"), "https://" + DEST_SERVICE);
+
+    assertTrue(serverNameValidator()
+        .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
+
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
+        + " act_chain=svc-c<-svc-b<-svc-a aud=https://" + DEST_SERVICE
+        + " dest_service=" + DEST_SERVICE);
   }
 
   @Test
-  public void testTheSourceIdentityFollowsTheSameConvention() throws Exception {
-    final Map<String, String> configured = new HashMap<>();
-    configured.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
-    configured.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
-
-    // Configured and present: the raw value.
-    final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
-    headers.put(SOURCE_SPIFFE_HEADER, "spiffe://td/ns/callers/sa/caller");
-    validator(configured).validate(request(headers), token, null);
-    assertTrue(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().contains(" source_spiffe_id=spiffe://td/ns/callers/sa/caller"));
-
-    // Configured and absent: empty.
-    auditor.entries.clear();
-    validator(configured).validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-    assertTrue(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().endsWith(" source_spiffe_id="));
-
-    // Not configured: omitted.
-    auditor.entries.clear();
-    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-    assertFalse(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().contains("source_spiffe_id"));
-  }
-
-  @Test
-  public void testAnUnreadableActClaimIsRecorded() throws Exception {
+  public void testAnUnreadableActClaimIsRecordedWithItsRawValue() throws Exception {
     final JWT token = token("alice", "not-a-chain", "https://" + DEST_SERVICE);
 
-    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
+    assertTrue(serverNameValidator()
+        .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
-    final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(" act_chain= "));
-    assertTrue(message, message.contains(" act_unreadable=not-a-chain"));
+    // The claim exists, so act_chain is written and empty, and the raw value is recoverable.
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain="
+        + " act_unreadable=not-a-chain aud=https://" + DEST_SERVICE
+        + " dest_service=" + DEST_SERVICE);
   }
 
-  @Test
-  public void testAReadableActClaimRecordsNothingUnreadable() throws Exception {
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
-
-    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-
-    assertFalse(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().contains("act_unreadable"));
-  }
+  // ---- skipped ----
 
   @Test
-  public void testNothingIsRecordedAsSkippedWhenNoComparisonWasSkipped() throws Exception {
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
-
-    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-
-    assertFalse(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().contains("skipped"));
-  }
-
-  @Test
-  public void testTheAuditedAudienceIsSanitizedAndCapped() throws Exception {
-    final String longAudience = "https://api.example.invalid/" + "x".repeat(600);
-    final JWT token = token("alice", actorChain("svc-a"), "https://aud\r\nforged=1", longAudience);
-
-    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
-
-    final String message = auditor.entries.get(0).message();
-    assertFalse(message, message.chars().anyMatch(c -> c == '\r' || c == '\n'));
-    assertTrue(message, message.contains("..."));
-  }
-
-  @Test
-  public void testAMalformedHeaderIsRecordedAndStillDecidesTheRequestOnItsMerits() throws Exception {
+  public void testBothSkippedComparisonsAreRecordedTogether() throws Exception {
+    final String ingress = "spiffe://td/ns/istio-ingress/sa/gateway";
     final Map<String, String> params = new HashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "true");
+    params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM, "true");
+    params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, ingress);
+    params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, "true");
+    final Map<String, String> headers = serverNameHeader("10.42.0.17");
+    headers.put(SPIFFE_HEADER, "spiffe://td/ns/platform/sa/dest");
+    headers.put(SOURCE_SPIFFE_HEADER, ingress);
+    final JWT token = token("alice", actorChain("system:serviceaccount:platform:someone-else"),
+        "https://secret-service.platform");
 
-    final AudienceValidationResult result =
-        validator(params).validate(request(serverNameHeader("10.42.0.17")), token, null);
+    assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    assertFalse(result.isValid());
-    assertTrue(auditor.entries.get(0).message(),
-        auditor.entries.get(0).message().contains(" dest_service=10.42.0.17"));
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
+        + " act_chain=system:serviceaccount:platform:someone-else"
+        + " aud=https://secret-service.platform dest_service=10.42.0.17"
+        + " dest_spiffe_id=spiffe://td/ns/platform/sa/dest source_spiffe_id=" + ingress
+        + " skipped=dest_service_name,act_sub_source_match");
   }
+
+  // ---- a value cannot forge or flood a log line ----
 
   @Test
   public void testLineBreaksInClaimsAndHeadersCannotForgeLogLines() throws Exception {
@@ -384,21 +395,61 @@ public class K8sDestinationAudienceValidatorAuditTest {
   }
 
   @Test
-  public void testConfiguredButAbsentHeaderIsAuditedEmptyAndPathQueryIsDropped() throws Exception {
-    final Map<String, String> params = new HashMap<>();
-    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
-    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
-    params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
-    final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
-    headers.put(PATH_HEADER, "/api/v1/secrets?token=secret");
-    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE + "/api/v1/secrets");
+  public void testAnOverLongAudienceIsCappedWithAnEllipsis() throws Exception {
+    final String longAudience = "https://api.example.invalid/" + "x".repeat(600);
+    final JWT token = token("alice", actorChain("svc-a"), longAudience);
 
-    validator(params).validate(request(headers), token, null);
+    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
 
-    assertEquals(1, auditor.entries.size());
+    final String recorded = auditedField("aud");
+    assertEquals(JwtRequestAuditing.MAX_VALUE_LENGTH + "...".length(), recorded.length());
+    assertEquals(longAudience.substring(0, JwtRequestAuditing.MAX_VALUE_LENGTH) + "...", recorded);
+  }
+
+  @Test
+  public void testControlCharactersInTheAudienceAreReplacedWithoutTruncating() throws Exception {
+    final JWT token = token("alice", actorChain("svc-a"), "https://aud\r\nforged=1");
+
+    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
+
+    assertEquals("https://aud??forged=1", auditedField("aud"));
+  }
+
+  /** The value recorded for one field, unquoted. */
+  private String auditedField(final String name) {
     final String message = auditor.entries.get(0).message();
-    assertTrue(message, message.contains(
-        " dest_service=" + DEST_SERVICE + " dest_spiffe_id= dest_path=/api/v1/secrets"));
-    assertFalse(message, message.contains("token=secret"));
+    final int start = message.indexOf(' ' + name + '=') + name.length() + 2;
+    assertTrue(message, start > name.length() + 1);
+    if (message.charAt(start) == '"') {
+      return message.substring(start + 1, message.indexOf('"', start + 1));
+    }
+    final int end = message.indexOf(' ', start);
+    return end < 0 ? message.substring(start) : message.substring(start, end);
+  }
+
+  // ---- the resource name ----
+
+  @Test
+  public void testTheInboundPathIsTheResourceNameRatherThanAField() throws Exception {
+    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
+
+    serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
+
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertEquals(SOURCE_URI, entry.resourceName());
+    assertFalse(entry.message(), entry.message().contains(" path="));
+  }
+
+  @Test
+  public void testAnUnparseableServerNameIsRecordedAndStillFailsTheRequest() throws Exception {
+    final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
+
+    final AudienceValidationResult result =
+        serverNameValidator().validate(request(serverNameHeader("10.42.0.17")), token, null);
+    assertFalse(result.isValid());
+
+    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+        + " aud=https://" + DEST_SERVICE + " dest_service=10.42.0.17 reason=audience_invalid "
+        + JwtRequestAuditing.field("detail", result.message()));
   }
 }

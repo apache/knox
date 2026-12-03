@@ -22,6 +22,7 @@ import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudience
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
@@ -30,7 +31,6 @@ import java.security.interfaces.RSAPrivateKey;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 import java.util.Properties;
 import java.util.stream.Collectors;
 
@@ -43,7 +43,6 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
-import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.knox.gateway.audit.api.Action;
 import org.apache.knox.gateway.audit.api.ActionOutcome;
 import org.apache.knox.gateway.audit.api.AuditContext;
@@ -80,15 +79,18 @@ public class DelegatedRequestAuditTest {
   private static final String AUDIENCE_DESTINATION_FIELDS = " dest_service=" + DEST_SERVICE;
 
   /**
-   * The message with the token_jti digest replaced by a placeholder. Knox mints no jti, so the
-   * field falls back to a digest of the signature, which differs for every key this suite
-   * generates; {@link #assertStableJti} pins its shape instead.
+   * The message with the token_jti field removed, so an expected string neither repeats the
+   * per-run digest nor depends on where the field sits. Fails if it is absent, so dropping it
+   * cannot go unnoticed. {@link #assertJtiMatchesSignatureDigest} checks the value.
    */
-  private static String withStableJti(final String message) {
-    return message == null ? null : message.replaceAll("token_jti=\\S+", "token_jti=<jti>");
+  private static String removeJti(final String message) {
+    final String without = message.replaceFirst(" token_jti=\\S+", "");
+    assertNotEquals("expected a token_jti field: " + message, message, without);
+    return without;
   }
 
-  private static void assertStableJti(final String message) {
+  /** Knox mints no jti, so the field falls back to a digest of the signature. */
+  private static void assertJtiMatchesSignatureDigest(final String message) {
     assertTrue(message, message.matches(".*token_jti=sha256:[0-9a-f]{16}( .*|$)"));
   }
 
@@ -144,10 +146,10 @@ public class DelegatedRequestAuditTest {
     final RecordingAuditor.Entry check = auditor.entries.get(0);
     assertEquals(Action.AUDIENCE_VALIDATION, check.action());
     assertEquals(ActionOutcome.SUCCESS, check.outcome());
-    assertStableJti(check.message());
-    assertEquals("event_type=delegated_audience_check token_id= token_jti=<jti> sub=alice act_chain="
+    assertJtiMatchesSignatureDigest(check.message());
+    assertEquals("event_type=delegated_audience_check token_id= sub=alice act_chain="
         + ACTOR + " aud=https://" + DEST_SERVICE + AUDIENCE_DESTINATION_FIELDS,
-        withStableJti(check.message()));
+        removeJti(check.message()));
 
     final RecordingAuditor.Entry authentication = auditor.entries.get(1);
     assertEquals(Action.AUTHENTICATION, authentication.action());
@@ -188,29 +190,29 @@ public class DelegatedRequestAuditTest {
   }
 
   @Test
-  public void testTokenWithoutActClaimIsAuditedUnderTheNonDelegatedEventType() throws Exception {
+  public void testATokenWithoutActClaimWritesNoDelegatedRecordThroughTheFilter() throws Exception {
     assertTrue(present(token("https://" + DEST_SERVICE, expiresIn(60_000), null), true));
     assertFalse(present(token("https://other.platform.svc.cluster.local", expiresIn(60_000), null), true));
     assertFalse(present(token("https://" + DEST_SERVICE, expiresIn(-60_000), null), true));
 
-    // Its audience check is recorded under its own event type, with no actor chain, and no
-    // record of either delegated event type is written.
+    // Exactly three records, which is what accounts for all three requests: the accepted one
+    // leaves an audience check and a message-less authentication success, the audience failure
+    // leaves only its check, and the expired one leaves nothing, expiry being tested first. The
+    // rejection record is written for delegated tokens alone, so neither failure has one. The
+    // shape of the audience records themselves belongs to the validator's own audit test.
+    assertEquals(auditor.entries.toString(), 3, auditor.entries.size());
+    assertEquals(2, auditor.entries.stream()
+        .filter(entry -> Action.AUDIENCE_VALIDATION.equals(entry.action())).count());
+    final List<RecordingAuditor.Entry> authentications = auditor.entries.stream()
+        .filter(entry -> Action.AUTHENTICATION.equals(entry.action())).collect(Collectors.toList());
+    assertEquals(auditor.entries.toString(), 1, authentications.size());
+    assertEquals(ActionOutcome.SUCCESS, authentications.get(0).outcome());
+    assertNull(authentications.get(0).message());
     for (final RecordingAuditor.Entry entry : auditor.entries) {
       final String message = String.valueOf(entry.message());
       assertFalse(entry.toString(), message.contains("event_type=delegated_"));
       assertFalse(entry.toString(), message.contains("act_chain="));
     }
-    final List<RecordingAuditor.Entry> authentications = auditor.entries.stream()
-        .filter(entry -> Action.AUTHENTICATION.equals(entry.action())).collect(Collectors.toList());
-    assertEquals(auditor.entries.toString(), 1, authentications.size());
-    assertEquals(ActionOutcome.SUCCESS, authentications.get(0).outcome());
-    assertEquals(null, authentications.get(0).message());
-    final List<RecordingAuditor.Entry> checks = auditor.entries.stream()
-        .filter(entry -> Action.AUDIENCE_VALIDATION.equals(entry.action())).collect(Collectors.toList());
-    assertEquals(auditor.entries.toString(), 2, checks.size());
-    assertStableJti(checks.get(0).message());
-    assertEquals("event_type=audience_check token_id= token_jti=<jti> sub=alice aud=https://" + DEST_SERVICE
-        + AUDIENCE_DESTINATION_FIELDS, withStableJti(checks.get(0).message()));
   }
 
   @Test
@@ -233,9 +235,9 @@ public class DelegatedRequestAuditTest {
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.FAILURE, entry.outcome());
-    assertStableJti(entry.message());
-    assertTrue(entry.message(), withStableJti(entry.message()).startsWith(
-        "event_type=delegated_request_rejected token_id= token_jti=<jti> sub=alice act_chain=" + ACTOR
+    assertJtiMatchesSignatureDigest(entry.message());
+    assertTrue(entry.message(), removeJti(entry.message()).startsWith(
+        "event_type=delegated_request_rejected token_id= sub=alice act_chain=" + ACTOR
             + expectedSuffixStart));
   }
 
@@ -305,43 +307,4 @@ public class DelegatedRequestAuditTest {
     }
   }
 
-  // ---- the token identifier ----
-
-  @Test
-  public void testTokenJtiIsTheJtiClaimWhenTheTokenCarriesOne() throws Exception {
-    final JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().subject("alice").jwtID("urn:uuid:1234");
-    final SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).build(), claims.build());
-    jwt.sign(new RSASSASigner(privateKey));
-
-    assertEquals("urn:uuid:1234", JwtRequestAuditing.tokenJti(new JWTToken(jwt.serialize())));
-  }
-
-  @Test
-  public void testTokenJtiFallsBackToTheSignatureDigestWhenThereIsNoJti() throws Exception {
-    // Knox mints no jti, so this is the branch every Knox-minted token takes.
-    final String serialized = delegatedToken("https://" + DEST_SERVICE, expiresIn(60_000)).serialize();
-    final String signature = serialized.substring(serialized.lastIndexOf('.') + 1);
-    final byte[] expected = DigestUtils.sha256(signature);
-
-    final String jti = JwtRequestAuditing.tokenJti(new JWTToken(serialized));
-    assertTrue(jti, jti.matches("sha256:[0-9a-f]{16}"));
-    // Exactly the first eight bytes of the digest of the signature segment alone, so the value can
-    // be recomputed from a captured token and nothing but the signature contributes to it.
-    final StringBuilder hex = new StringBuilder("sha256:");
-    for (int i = 0; i < 8; i++) {
-      hex.append(String.format(Locale.ROOT, "%02x", expected[i]));
-    }
-    assertEquals(hex.toString(), jti);
-  }
-
-  @Test
-  public void testTheSignatureDigestIsStablePerTokenAndDiffersBetweenTokens() throws Exception {
-    final String one = delegatedToken("https://" + DEST_SERVICE, expiresIn(60_000)).serialize();
-    final String other = delegatedToken("https://" + DEST_SERVICE, expiresIn(120_000)).serialize();
-
-    assertEquals(JwtRequestAuditing.tokenJti(new JWTToken(one)),
-        JwtRequestAuditing.tokenJti(new JWTToken(one)));
-    assertNotEquals(JwtRequestAuditing.tokenJti(new JWTToken(one)),
-        JwtRequestAuditing.tokenJti(new JWTToken(other)));
-  }
 }

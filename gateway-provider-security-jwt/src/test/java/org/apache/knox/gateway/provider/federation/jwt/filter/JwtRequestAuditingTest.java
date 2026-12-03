@@ -18,13 +18,21 @@
 package org.apache.knox.gateway.provider.federation.jwt.filter;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.util.Base64;
+import java.util.Locale;
+
 import jakarta.servlet.http.HttpServletRequest;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.knox.gateway.audit.api.Auditor;
 import org.apache.knox.gateway.services.security.token.impl.JWT;
+import org.apache.knox.gateway.services.security.token.impl.JWTToken;
 import org.easymock.EasyMock;
 import org.junit.After;
 import org.junit.Before;
@@ -114,4 +122,45 @@ public class JwtRequestAuditingTest {
     assertNull(JwtRequestAuditing.withoutQuery(null));
   }
 
+
+  // ---- the token identifier ----
+
+  /** A structurally valid JWT whose claims and signature segment are exactly as given. */
+  private static JWT tokenWith(final String claimsJson, final String signature) throws ParseException {
+    final Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
+    return new JWTToken(encoder.encodeToString("{\"alg\":\"RS256\"}".getBytes(StandardCharsets.UTF_8))
+        + '.' + encoder.encodeToString(claimsJson.getBytes(StandardCharsets.UTF_8)) + '.' + signature);
+  }
+
+  private static String digestOf(final String signature) {
+    final byte[] digest = DigestUtils.sha256(signature);
+    final StringBuilder hex = new StringBuilder("sha256:");
+    for (int i = 0; i < 8; i++) {
+      hex.append(String.format(Locale.ROOT, "%02x", digest[i]));
+    }
+    return hex.toString();
+  }
+
+  @Test
+  public void testTokenJtiIsTheJtiClaimWhenThereIsOne() throws Exception {
+    assertEquals("urn:uuid:1234",
+        JwtRequestAuditing.tokenJti(tokenWith("{\"sub\":\"alice\",\"jti\":\"urn:uuid:1234\"}", "sig")));
+  }
+
+  @Test
+  public void testTokenJtiFallsBackToAMarkedSignatureDigest() throws Exception {
+    // Knox mints no jti, so this is the branch every Knox-minted token takes.
+    final String jti = JwtRequestAuditing.tokenJti(tokenWith("{\"sub\":\"alice\"}", "sig"));
+    assertTrue(jti, jti.matches("sha256:[0-9a-f]{16}"));
+    assertEquals(digestOf("sig"), jti);
+  }
+
+  @Test
+  public void testTheSignatureDigestCoversTheSignatureAndNothingElse() throws Exception {
+    final String jti = JwtRequestAuditing.tokenJti(tokenWith("{\"sub\":\"alice\"}", "sig"));
+    // A different subject behind the same signature gives the same value ...
+    assertEquals(jti, JwtRequestAuditing.tokenJti(tokenWith("{\"sub\":\"bob\"}", "sig")));
+    // ... and the same subject behind a different signature does not.
+    assertNotEquals(jti, JwtRequestAuditing.tokenJti(tokenWith("{\"sub\":\"alice\"}", "othersig")));
+  }
 }

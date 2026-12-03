@@ -193,6 +193,15 @@ public class K8sAudiencePathMatchingTest {
   }
 
   @Test
+  public void testPathHeaderEmptyValueIsAcceptedForAWildcardAudienceEntry() throws Exception {
+    // The header present but empty, where the test above leaves it off entirely; both reduce to
+    // "no usable value", and both are worth covering because they arrive differently.
+    final K8sDestinationAudienceValidator validator = init(baseParams());
+    final JWT token = delegationToken("https://service.local/ns/svc");
+    assertTrue(validator.validate(requestWithHeaders(headersWithPath("")), token, null).isValid());
+  }
+
+  @Test
   public void testPathHeaderMissingFailsForAnEntryThatSpecifiesAPath() throws Exception {
     final K8sDestinationAudienceValidator validator = init(baseParams());
     final JWT token = delegationToken("https://service.local/ns/svc/orders/42");
@@ -232,7 +241,10 @@ public class K8sAudiencePathMatchingTest {
     final JWT token = delegationToken("https://service.local/ns/svc", "https://service.local/ns/svc/orders/42");
     final Map<String, String> headers = new HashMap<>();
     headers.put(SPIFFE_HEADER, DEST_SPIFFE_VALUE);
-    assertFalse(validator.validate(requestWithHeaders(headers), token, null).isValid());
+    final AudienceValidationResult result = validator.validate(requestWithHeaders(headers), token, null);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains(
+        "the path header carried no usable value and this entry specifies a resource path"));
   }
 
   @Test
@@ -245,23 +257,15 @@ public class K8sAudiencePathMatchingTest {
   }
 
   @Test
-  public void testAnUnconfiguredPathHeaderIsNotTheSameAsAnUnusableOne() throws Exception {
+  public void testThePathIsNotComparedWhenNoPathHeaderIsConfigured() throws Exception {
+    // With no path header configured the path is no part of the check, so even an entry that
+    // specifies one matches. The converse, configured but unusable, is the test above.
+    final Map<String, String> params = new HashMap<>();
+    params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
     final JWT token = delegationToken("https://service.local/ns/svc/orders/42");
     final Map<String, String> headers = new HashMap<>();
     headers.put(SPIFFE_HEADER, DEST_SPIFFE_VALUE);
-    // Not configured: the path is not compared at all, so an entry with a path still matches.
-    final Map<String, String> unconfigured = new HashMap<>();
-    unconfigured.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
-    assertTrue(init(unconfigured).validate(requestWithHeaders(headers), token, null).isValid());
-    // Configured but unusable: the same entry fails.
-    assertFalse(init(baseParams()).validate(requestWithHeaders(headers), token, null).isValid());
-  }
-
-  @Test
-  public void testPathHeaderEmptyValueIsAcceptedForAWildcardAudienceEntry() throws Exception {
-    final K8sDestinationAudienceValidator validator = init(baseParams());
-    final JWT token = delegationToken("https://service.local/ns/svc");
-    assertTrue(validator.validate(requestWithHeaders(headersWithPath("")), token, null).isValid());
+    assertTrue(init(params).validate(requestWithHeaders(headers), token, null).isValid());
   }
 
   // ---- path.header.from.url ----
@@ -288,7 +292,8 @@ public class K8sAudiencePathMatchingTest {
     final HttpServletRequest request = requestWithHeaders(headersWithPath("/orders/42"));
     final AudienceValidationResult result = validator.validate(request, token, null);
     assertFalse(result.isValid());
-    assertTrue(result.message(), result.message().contains("carried no usable value"));
+    assertTrue(result.message(), result.message().contains("path header carried no usable value"));
+    assertTrue(result.message(), result.message().contains("resource path"));
   }
 
   @Test
@@ -299,6 +304,39 @@ public class K8sAudiencePathMatchingTest {
     final JWT token = delegationToken("https://service.local/ns/svc");
     final HttpServletRequest request = requestWithHeaders(headersWithPath("https://gateway.example.com"));
     assertTrue(validator.validate(request, token, null).isValid());
+  }
+
+  @Test
+  public void testPathHeaderFromUrlTrueWithNoPathFailsForAnEntryThatSpecifiesAPath() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.PATH_HEADER_FROM_URL_PARAM, "true");
+    final K8sDestinationAudienceValidator validator = init(params);
+    // Nothing after the authority, so no path parses out; this entry needs one, so it fails. The
+    // wildcard case above is what changed when header reads became needs-based, not this.
+    final JWT token = delegationToken("https://service.local/ns/svc/orders/42");
+    final HttpServletRequest request = requestWithHeaders(headersWithPath("https://gateway.example.com"));
+    final AudienceValidationResult result = validator.validate(request, token, null);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains(
+        "the path header carried no usable value and this entry specifies a resource path"));
+  }
+
+  @Test
+  public void testPathHeaderFromUrlTrueParsesABareTrailingSlashAsTheRootPath() throws Exception {
+    final Map<String, String> params = baseParams();
+    params.put(K8sDestinationAudienceValidator.PATH_HEADER_FROM_URL_PARAM, "true");
+    final K8sDestinationAudienceValidator validator = init(params);
+    // "/" is a usable path, not an unusable one: it parses and matches a root-path entry, and
+    // fails a more specific entry on the comparison rather than on the parse.
+    final JWT token = delegationToken("https://service.local/ns/svc/");
+    final HttpServletRequest request = requestWithHeaders(headersWithPath("https://gateway.example.com/"));
+    assertTrue(validator.validate(request, token, null).isValid());
+
+    final AudienceValidationResult result = validator.validate(
+        requestWithHeaders(headersWithPath("https://gateway.example.com/")),
+        delegationToken("https://service.local/ns/svc/orders/42"), null);
+    assertFalse(result.isValid());
+    assertTrue(result.message(), result.message().contains("path does not match request path"));
   }
 
   @Test

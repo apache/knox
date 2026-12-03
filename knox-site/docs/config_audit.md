@@ -76,56 +76,21 @@ RESOURCE_NAME         | Name of resource. For resource of type topology it is na
 OUTCOME               | Action result type. Following outcomes are defined: success, failure, unavailable, warning.
 LOGGING_MESSAGE       | Logging message. Contains additional tracking information.
 
-##### The audience-validation record's message #####
+##### The audience-validation record #####
 
-A record whose ACTION is `audience-validation` carries a space-separated list of
-`name=value` fields in LOGGING_MESSAGE. A value containing whitespace or a double
-quote is wrapped in double quotes; any value is capped at 512 characters with a
-trailing `...`, and line-breaking characters within it are replaced with `?`, so
-that a value taken from a request or a token cannot forge or flood log lines.
+A record whose ACTION is `audience-validation` is written by the request audience
+validator configured on the topology, one per request whose token carried an
+audience to check. Its OUTCOME is the result of that check and its RESOURCE_NAME
+is the inbound request path. What its LOGGING_MESSAGE contains is up to the
+validator; for the one Knox ships, see
+[Request Audience Validator](config_request_audience_validator.md).
 
-Which fields appear is itself information, by one convention:
-
-* A **request context** field appears whenever the header it reads is *configured*
-  on the provider, and is omitted only when that header is not configured. It
-  carries the value the check used when the header was usable, and the value that
-  arrived when it was not; an empty value means nothing arrived at all. Presence
-  therefore says "this deployment configured this input", not "this request
-  supplied it".
-* A **token** field appears when its claim exists on the token and is omitted when
-  it does not.
-* An **outcome** field appears only when it applies.
-
-Field                  | Description
------------------------|-----------
-event_type             | `delegated_audience_check` for a token carrying an `act` claim, `audience_check` for one without.
-token_id               | The `knox.id` claim, truncated for display. Empty for a token Knox did not mint.
-token_jti              | The `jti` claim, or `sha256:` followed by sixteen hex characters of the SHA-256 of the token's signature when the token carries no `jti`. Knox sets no `jti`, so a Knox-minted token always takes the fallback. Searching for `token_id=` finds tokens Knox did not mint, `token_jti=sha256:` finds tokens whose issuer set no `jti`, and both on one line means neither identifier was available.
-sub                    | The token's subject.
-act_chain              | The token's actor chain, most recent actor first. Token field, so present only for a delegation token.
-act_unreadable         | The raw `act` claim, when the claim is present but no actor chain can be read from it, so that what the corrupt value held is recoverable. An absent claim omits `act_chain` altogether, so an empty `act_chain` already means the claim was present and unreadable.
-aud                    | The `aud` claim as presented, comma-joined. Empty when the token carries none.
-dest_service           | The destination server-name header's value. Request context field.
-dest_spiffe_id         | The destination SPIFFE-id header's value. Request context field.
-dest_path              | The trusted request path: the normalized value that was compared when the path header was usable, and the raw value that arrived when it was not. Request context field. Any query string or fragment is removed, since those can carry credentials; note that a value configured to arrive as a full URL is not otherwise reduced, so userinfo in one would be recorded.
-dest_url               | The trusted request URL, present when the path header is configured *and* `request.audience.k8s.path.header.from.url` is true, that being the configuration in which the header's value is the whole URL. Query string and fragment removed.
-source_spiffe_id       | The source SPIFFE-id header's value, identifying the calling workload. Request context field.
-skipped                | Comparisons the check could not make, comma-joined: `dest_service_name` and `act_sub_source_match`. Outcome field, so absent when nothing was skipped. Each value is produced by one of the relaxations described in [Request Audience Validator](config_request_audience_validator.md); both can appear on one record.
-reason                 | On failure only. A stable code, today always `audience_invalid`.
-detail                 | On failure only. The validator's own rejection message.
-
-The inbound request path is not a message field: it is already this record's
-RESOURCE_NAME column.
-
-Every value above is read from the request or from the token *before* the token's
-signature has been verified: the audience check runs after the expiry and
-token-state checks but before the not-before, token-enabled and idle-timeout
-checks and before signature verification. A request that produced an
-`audience-validation` record with OUTCOME `success` can therefore still be
-rejected afterwards, for a bad signature, a disabled token, an exceeded idle
-timeout, or a not-before time in the future. Such a rejection is recorded under
-ACTION `authentication` only for a delegation token; for a token with no `act`
-claim, the `audience-validation` record is the only record the request leaves.
+The audience check runs after the token's expiry and state checks but before the
+not-before, token-enabled and idle-timeout checks and before the signature is
+verified. So every value such a record reports was read from an unverified token,
+and a request that produced one with OUTCOME `success` can still be rejected
+afterwards. Where the ordering places the check is a property of the
+authentication filter, not of whichever validator is configured.
 
 #### Audit log rotation ####
 
