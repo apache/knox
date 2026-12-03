@@ -32,6 +32,12 @@ import java.util.Objects;
 final class KeyStoreFileStamp {
   static final KeyStoreFileStamp MISSING = new KeyStoreFileStamp(null, -1L, null);
 
+  /*
+   * A file changed twice within its file system's timestamp granularity may keep the same stamp, so
+   * anything loaded within this window of its last change is checked again once the window has passed.
+   */
+  private static final long FILE_TIMESTAMP_GRANULARITY_MILLIS = 2000L;
+
   private final FileTime lastModifiedTime;
   private final long size;
   private final Object fileKey;
@@ -58,8 +64,12 @@ final class KeyStoreFileStamp {
     }
   }
 
-  FileTime getLastModifiedTime() {
-    return lastModifiedTime;
+  static long validUntil(KeyStoreFileStamp stamp, long loadStartedAt) {
+    final FileTime modified = stamp == null ? null : stamp.lastModifiedTime;
+    if (modified != null && modified.toMillis() > loadStartedAt - FILE_TIMESTAMP_GRANULARITY_MILLIS) {
+      return modified.toMillis() + FILE_TIMESTAMP_GRANULARITY_MILLIS;
+    }
+    return Long.MAX_VALUE;
   }
 
   @Override

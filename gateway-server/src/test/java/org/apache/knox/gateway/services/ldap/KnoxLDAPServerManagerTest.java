@@ -35,7 +35,11 @@ import org.apache.directory.ldap.client.api.LdapNetworkConnection;
 import org.apache.directory.server.core.api.interceptor.Interceptor;
 import org.apache.knox.gateway.util.X509CertificateUtil;
 import org.apache.knox.gateway.config.GatewayConfig;
+import org.apache.knox.gateway.config.impl.GatewayConfigImpl;
 import org.apache.knox.gateway.services.security.AliasService;
+import org.apache.knox.gateway.services.security.MasterService;
+import org.apache.knox.gateway.services.security.impl.DefaultAliasService;
+import org.apache.knox.gateway.services.security.impl.DefaultKeystoreService;
 import org.apache.knox.gateway.services.ldap.control.RolesLookupBypassControlFactory;
 import org.apache.knox.gateway.services.ldap.model.constants.SchemaConstants;
 import org.easymock.EasyMock;
@@ -58,6 +62,9 @@ import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.net.ServerSocket;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
@@ -68,7 +75,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -469,6 +478,51 @@ public class KnoxLDAPServerManagerTest {
         // createInterceptors mutates the interceptor config map in place before it reaches the backend.
         assertEquals("Alias reference should be resolved to the credential-store secret",
                 secret, backendConfig.get("systemPassword"));
+    }
+
+    @Test
+    public void testReloadResolvesPasswordAliasChangedByAnotherProcess() throws Exception {
+        final String alias = "my-ad-password";
+        final String aliasRef = AliasService.ALIAS_PREFIX + alias + "}";
+
+        MasterService masterService = EasyMock.createNiceMock(MasterService.class);
+        expect(masterService.getMasterSecret()).andReturn("master-secret".toCharArray()).anyTimes();
+        replay(masterService);
+
+        GatewayConfigImpl gatewayConfig = new GatewayConfigImpl();
+        gatewayConfig.set(GatewayConfigImpl.SECURITY_DIR, new File(tempWorkDir, "security").getAbsolutePath());
+
+        DefaultKeystoreService keystoreService = new DefaultKeystoreService();
+        keystoreService.setMasterService(masterService);
+        keystoreService.init(gatewayConfig, Collections.emptyMap());
+        DefaultAliasService aliasService = new DefaultAliasService();
+        aliasService.setKeystoreService(keystoreService);
+        aliasService.setMasterService(masterService);
+        aliasService.init(gatewayConfig, Collections.emptyMap());
+
+        aliasService.addAliasForCluster(AliasService.NO_CLUSTER_NAME, alias, "old-ad-pass");
+        Path credentialStore = Paths.get(gatewayConfig.getGatewayKeystoreDir(), AliasService.NO_CLUSTER_NAME
+                + DefaultKeystoreService.CREDENTIALS_SUFFIX + gatewayConfig.getCredentialStoreType().toLowerCase(Locale.ROOT));
+        FileTime lastModifiedTime = FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1));
+        Files.setLastModifiedTime(credentialStore, lastModifiedTime);
+        serverManager = new KnoxLDAPServerManager(aliasService);
+
+        Map<String, String> backendConfig = createLdapBackendInterceptorConfig();
+        backendConfig.put("systemPassword", aliasRef);
+        initializeWithLdapBackendConfig(backendConfig);
+        assertEquals("old-ad-pass", backendConfig.get("systemPassword"));
+
+        DefaultKeystoreService knoxCli = new DefaultKeystoreService();
+        knoxCli.setMasterService(masterService);
+        knoxCli.init(gatewayConfig, Collections.emptyMap());
+        knoxCli.addCredentialForCluster(AliasService.NO_CLUSTER_NAME, alias, "new-ad-pass");
+        Files.setLastModifiedTime(credentialStore, FileTime.fromMillis(lastModifiedTime.toMillis() + 1000L));
+
+        serverManager.stop();
+        Map<String, String> reloadedBackendConfig = createLdapBackendInterceptorConfig();
+        reloadedBackendConfig.put("systemPassword", aliasRef);
+        initializeWithLdapBackendConfig(reloadedBackendConfig);
+        assertEquals("new-ad-pass", reloadedBackendConfig.get("systemPassword"));
     }
 
     @Test
