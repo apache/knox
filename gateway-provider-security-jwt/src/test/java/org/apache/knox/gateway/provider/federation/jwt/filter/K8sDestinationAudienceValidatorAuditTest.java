@@ -190,7 +190,6 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(Action.AUDIENCE_VALIDATION, entry.action());
     assertEquals(ActionOutcome.SUCCESS, entry.outcome());
-    // No act_chain: such a token carries no actor at all.
     assertEquals("event_type=audience_check token_id= token_jti=<jti> sub=alice"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE,
         withStableJti(entry.message()));

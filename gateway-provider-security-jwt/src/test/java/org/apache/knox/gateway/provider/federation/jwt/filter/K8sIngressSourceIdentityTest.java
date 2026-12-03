@@ -245,7 +245,6 @@ public class K8sIngressSourceIdentityTest {
     params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
     params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, INGRESS);
     params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, "true");
-    // The comparison was never going to run, so the exemption changes nothing.
     assertTrue(validate(params, INGRESS, mismatchingActorToken(AUD)).isValid());
     assertTrue(validate(params, "spiffe://td/ns/ns/sa/caller-sa", mismatchingActorToken(AUD)).isValid());
   }

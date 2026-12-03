@@ -43,10 +43,8 @@ import org.apache.knox.gateway.util.Tokens;
  * Audit records for a request presenting a bearer JWT: the audience check of every such request,
  * and the authentication failure of one carrying an RFC 8693 {@code act} claim.
  *
- * <p>Every value is read before the token's signature is verified, so any of them may be
- * attacker-supplied, and each is sanitized and quoted on the way out. The audience check in
- * particular runs before verification, so a request whose audience is accepted here can still be
- * rejected afterwards for an invalid signature. No token material is written.
+ * <p>Every value is read before the token's signature is verified, so each is sanitized and
+ * quoted where needed. No token material is written.
  *
  * <p>Field convention, which config_audit.md repeats for operators: a REQUEST CONTEXT field is
  * written whenever its source header is configured, carrying what the check used when the value
@@ -99,10 +97,6 @@ final class JwtRequestAuditing {
     return token != null && token.getClaimAsObject(JWTToken.ACT_CLAIM) != null;
   }
 
-  /**
-   * The audience check of one request. The inbound request path is not a field here: it is already
-   * this record's resource name, so repeating it would restate a column.
-   */
   static void audienceChecked(final HttpServletRequest request, final JWT token, final Destination destination,
       final AudienceCheck check, final AudienceValidationResult result) {
     request.setAttribute(DESTINATION_ATTRIBUTE, destination);
@@ -114,8 +108,7 @@ final class JwtRequestAuditing {
       final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
       message.append(' ').append(field("act_chain", SubjectUtils.renderActorChain(actorChain)));
       if (actorChain.isEmpty()) {
-        // An act claim no actor chain can be read from: a field we neither mint nor rely on, so it
-        // does not fail the request, but its corruption has to be visible.
+        // The act claim must be corrupted.
         message.append(' ')
             .append(field("act_unreadable", String.valueOf(token.getClaimAsObject(JWTToken.ACT_CLAIM))));
       }

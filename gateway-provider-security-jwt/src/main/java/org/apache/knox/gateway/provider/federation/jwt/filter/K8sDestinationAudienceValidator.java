@@ -59,8 +59,7 @@ import org.apache.knox.gateway.util.SpiffeId;
  * identity when the actor-subject check runs or when an entry's host carries no namespace, and the
  * request path only for an entry that specifies one. A header whose value is needed and carries
  * nothing usable -- absent, empty, unparseable, or carried more than once -- fails the request;
- * one whose value is not needed is not read. This is the only statement of that rule: the
- * individual header parameters below describe what they are for, not when they are read.
+ * one whose value is not needed is not read.
  *
  * <p>Which segments are actually compared depends entirely on which of this validator's header
  * parameters are configured; for an entry in the second, custom form, the cluster-domain segment
@@ -268,7 +267,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * against the actor subject when
    * {@link #ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM} is enabled.
    *
-   *
    * <p>The value of this header is trusted at face value, with no independent verification by
    * this filter. It must be populated only by a component trusted to set or overwrite it
    * correctly before the request reaches Knox; that trust must be established outside Knox.
@@ -327,18 +325,15 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       PARAM_PREFIX + "enforce.act.sub.service-account.matches.source.spiffeid";
 
   /**
-   * Comma-separated full source SPIFFE ids identifying a request as having arrived through an
+   * Comma-separated source SPIFFE ids identifying a request as having arrived through an
    * ingress gateway, each like {@code spiffe://trust-domain/ns/namespace/sa/service-account}. No
-   * default. Every entry is parsed at startup whether or not anything reads the list, so a
-   * malformed one fails the topology rather than sitting inert.
+   * default.
    */
   public static final String INGRESS_SOURCE_SPIFFE_IDS_PARAM = PARAM_PREFIX + "ingress.source.spiffe-ids";
 
   /**
    * Whether an entry of {@link #INGRESS_SOURCE_SPIFFE_IDS_PARAM} matches on namespace and service
-   * account alone. Defaults to {@code false}, which compares the trust domain too. It exists for
-   * integrating a cluster whose trust domain is not known in advance, and enabling it makes one
-   * namespace and service-account pair indistinguishable across trust domains.
+   * account alone. Defaults to {@code false}, which compares the trust domain too.
    */
   public static final String INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM =
       PARAM_PREFIX + "ingress.source.spiffe-ids.skip.trust.domain.match";
@@ -526,9 +521,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
         return new AudienceValidationResult(false, "Missing or unparseable destination server name in header "
             + serverNameHeader + ": " + request.getHeader(serverNameHeader));
       }
-      // A destination off the mesh is reached through a sidecar, where only a pod address is
-      // available to put here, so this source contributes nothing: no service name, no namespace,
-      // and nothing for the agreement check below to disagree with.
       check.skipped.add(JwtRequestAuditing.AudienceCheck.SKIPPED_DEST_SERVICE_NAME);
     }
 
@@ -549,8 +541,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
             + sourceSpiffeIdHeader + ": " + request.getHeader(sourceSpiffeIdHeader));
       }
       if (enforceActSubExceptForIngressSource && isConfiguredIngressSource(sourceSpiffeId)) {
-        // Such a request carries the gateway's own identity, so there is nothing to compare the
-        // actor against -- including when the act claim itself cannot be read.
         check.skipped.add(JwtRequestAuditing.AudienceCheck.SKIPPED_ACT_SUB_SOURCE_MATCH);
       } else {
         final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
@@ -572,7 +562,8 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
         namespaceFromSpiffeId.isPresent() ? namespaceFromSpiffeId.get()
             : destinationServiceName.map(DestinationServiceName::namespace).orElse(null),
         destinationServiceName.map(DestinationServiceName::serviceName).orElse(null),
-        requestPath.orElse(null), pathHeader != null && requestPath.isEmpty());
+        requestPath.orElse(null),
+        pathHeader != null && requestPath.isEmpty());
 
     if (requireAllAudiencesMatch) {
       for (final String audienceClaim : audienceClaims) {
@@ -677,8 +668,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     if (candidate.namespace() != null) {
       candidateNamespace = candidate.namespace();
     } else if (namespace == null) {
-      // Only reachable with no namespace source configured at all: the server-name tolerance
-      // requires the destination SPIFFE-id header, so a skipped server name always leaves one.
       return Optional.of("host has no namespace and no destination namespace is configured to compare a "
           + "source namespace against");
     } else if (sourceSpiffeId.isEmpty()) {
@@ -718,8 +707,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * The failure reason for an entry's resource path. An entry with no resource path, or exactly
    * {@code "/"}, is a wildcard that matches any request path -- see the class javadoc on why that
    * means "the whole service" rather than being under-specified -- so it never needs the path
-   * header read. An entry that does specify a path fails when the header carried no usable value,
-   * which is the answer it would have got had the path been read and disagreed.
+   * header read. An entry that does specify a path fails when the header carried no usable value.
    */
   private static Optional<String> pathFailureReason(final AudienceResource candidate,
       final RequestDestination destination) {
@@ -821,7 +809,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   /**
    * The request context to record for the audience check: every configured header, read for the
    * record alone and so never able to fail the request, which is why it is resolved here rather
-   * than wherever the check happens to need it. Each field carries the value that WAS compared
+   * than wherever the check happens to need it. Each field carries the value that will be compared
    * when the header was usable and the value that arrived when it was not, with any query string
    * and fragment removed, and is left null when its header is not configured.
    */

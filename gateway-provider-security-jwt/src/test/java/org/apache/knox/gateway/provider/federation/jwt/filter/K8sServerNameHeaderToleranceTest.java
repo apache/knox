@@ -40,7 +40,7 @@ import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudience
 
 /**
  * Skipping the destination-service-name comparison when its trusted header cannot carry a service
- * name, which is the case for a destination off the mesh reached through a sidecar.
+ * name.
  *
  * <p>Every test configures both the namespace source and the server-name header, which the
  * tolerance requires, and uses a DNS-form {@code aud} so the namespace remains comparable while
