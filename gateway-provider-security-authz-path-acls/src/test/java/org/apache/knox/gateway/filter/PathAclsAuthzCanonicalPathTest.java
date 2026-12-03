@@ -28,6 +28,7 @@ import javax.servlet.http.HttpServletRequest;
 import java.security.PrivilegedActionException;
 import java.security.PrivilegedExceptionAction;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +41,8 @@ import static org.junit.Assert.assertTrue;
 public class PathAclsAuthzCanonicalPathTest {
   private static final String SVC = "https://localhost:8443/gateway/z/svc/";
   private static final String ADMIN_API = "https://localhost:8443/gateway/t/knoxidf/admin/v1/";
+  private static final String DATANODE = "https://localhost:8443/gateway/sandbox/datanode/";
+  private static final String DATANODE_RULE = "datanode_rule.path.acl";
 
   private static final String BROAD_RULE = "testsvc_broad.path.acl";
   private static final String ADMIN_RULE = "testsvc_admin.path.acl";
@@ -49,13 +52,21 @@ public class PathAclsAuthzCanonicalPathTest {
       "%61dmin/op",
       "%61%64%6d%69%6e/op",
       "admin;x=1/op",
+      "admin%3Bx=1/op",
+      "admin%3b/op",
+      "admin%3B/op",
       "./admin/op",
       "public/../admin/op",
       "public/%2e%2e/admin/op",
       "public/%2E%2E/admin/op",
       "public%2F..%2Fadmin/op",
       "public/..;x/admin/op",
+      "public/..%3Bx/admin/op",
       "public%5C..%5Cadmin/op",
+      "public;x%2F..%2Fadmin/op",
+      "public;x%5C..%5Cadmin/op",
+      "admin%3Bx%2F..%2Fpublic/op",
+      "admin%3Bx%5C..%5Cpublic/op",
       "/admin/op"
   };
 
@@ -104,13 +115,68 @@ public class PathAclsAuthzCanonicalPathTest {
   }
 
   @Test
+  public void testUrlValuedQueryParametersDoNotAffectPathMatching() throws Exception {
+    final String page = DATANODE + "datanode.html";
+    final Map<String, String> subtree = new LinkedHashMap<>();
+    subtree.put(DATANODE_RULE, "*://*:*/**/datanode/**;*;*;*");
+    final Map<String, String> exact = new LinkedHashMap<>();
+    exact.put(DATANODE_RULE, "*://*:*/**/datanode/datanode.html;*;*;*");
+    for (Map<String, String> rules : Arrays.asList(subtree, exact)) {
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http%3A%2F%2Flocalhost%3A9864/foo/bar&param=123", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http://localhost:9864/foo/bar&param=123", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http%3A%2F%2Flocalhost%3A9864%2F..%2F..%2Fadmin", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=http%3A%2F%2Flocalhost%3A9864/../../admin;x=1", "guest"));
+      assertTrue(isGranted("DATANODE", "AND", rules, page + "?host=a%253Bb%252F%255C&param=%3B", "guest"));
+      assertFalse(isGranted("DATANODE", "AND", rules, page + "%3Bx?host=http%3A%2F%2Flocalhost%3A9864/foo/bar", "guest"));
+    }
+  }
+
+  @Test
+  public void testQueryStringCannotMakeAPathMatchARule() throws Exception {
+    final Map<String, String> allowOnly = new LinkedHashMap<>();
+    allowOnly.put(DATANODE_RULE, "*://*:*/**/datanode/**;*;*;*");
+    assertFalse(isGranted("DATANODE", "AND", allowOnly, SVC + "admin/op?host=" + DATANODE + "datanode.html", "guest"));
+    assertFalse(isGranted("DATANODE", "AND", allowOnly, SVC + "admin/op?next=/datanode/datanode.html", "guest"));
+
+    for (Map<String, String> rules : bothOrders(BROAD_RULE, "*://*:*/**;*;*;*", ADMIN_RULE, "*://*:*/**/admin/**;sam;*;*")) {
+      assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?next=/admin/op", "guest"));
+      assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?next=http%3A%2F%2Fh%3A1%2Fadmin%2Fop", "guest"));
+      assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "admin/op?next=/public/op", "guest"));
+      assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "admin/op?next=/public/op", "sam"));
+    }
+  }
+
+  @Test
+  public void testAllowRuleAloneDoesNotCoverTraversalOutOfIt() throws Exception {
+    final Map<String, String> rules = new LinkedHashMap<>();
+    rules.put(BROAD_RULE, "*://*:*/**/public/**;*;*;*");
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op", "guest"));
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/a/../op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/%2e%2e/admin/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/..%2Fadmin/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public/a/../../admin/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public%2F..%2Fadmin/op", "guest"));
+  }
+
+  @Test
   public void testNonCanonicalizablePathsAreDenied() throws Exception {
     final Map<String, String> rules = new LinkedHashMap<>();
     rules.put(BROAD_RULE, "*://*:*/**;*;*;*");
     assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "%zzdmin/op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "admin%2", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public%3Bx/op", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public;x%2F../op", "guest"));
     assertFalse(isGranted("TESTSVC", "AND", rules, "https://localhost:8443/gateway/../../../admin/op", "guest"));
+  }
+
+  @Test
+  public void testAmbiguousCharactersInQueryStringAreAllowed() throws Exception {
+    final Map<String, String> rules = new LinkedHashMap<>();
+    rules.put(BROAD_RULE, "*://*:*/**;*;*;*");
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?q=a%3Bb", "guest"));
+    assertTrue(isGranted("TESTSVC", "AND", rules, SVC + "public/op?q=a;x%2F..%2Fb%5Cc", "guest"));
+    assertFalse(isGranted("TESTSVC", "AND", rules, SVC + "public%3Bx/op?q=a", "guest"));
   }
 
   @Test
@@ -121,6 +187,8 @@ public class PathAclsAuthzCanonicalPathTest {
     assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, collision, "delegation-admin"));
     assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers/%2e%2e/delegation-policies", "issuer-admin"));
     assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers%2F..%2Fdelegation-policies/p1", "issuer-admin"));
+    assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers;x%2F..%2Fdelegation-policies/p1", "delegation-admin"));
+    assertFalse(isGranted("KNOXIDF_ADMIN", "OR", rules, ADMIN_API + "trusted-oidc-issuers;x%2F..%2Fdelegation-policies/p1", "issuer-admin"));
   }
 
   @Test
@@ -187,7 +255,11 @@ public class PathAclsAuthzCanonicalPathTest {
     EasyMock.replay(config);
 
     final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
-    EasyMock.expect(request.getRequestURL()).andAnswer(() -> new StringBuffer(url)).anyTimes();
+    final int queryStart = url.indexOf('?');
+    final String requestUrl = queryStart < 0 ? url : url.substring(0, queryStart);
+    final String queryString = queryStart < 0 ? null : url.substring(queryStart + 1);
+    EasyMock.expect(request.getRequestURL()).andAnswer(() -> new StringBuffer(requestUrl)).anyTimes();
+    EasyMock.expect(request.getQueryString()).andReturn(queryString).anyTimes();
     EasyMock.expect(request.getRemoteAddr()).andReturn("127.0.0.1").anyTimes();
     EasyMock.replay(request);
 
