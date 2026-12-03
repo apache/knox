@@ -103,7 +103,7 @@ token_id               | The `knox.id` claim, truncated for display. Empty for a
 token_jti              | The `jti` claim, or `sha256:` followed by sixteen hex characters of the SHA-256 of the token's signature when the token carries no `jti`. Knox sets no `jti`, so a Knox-minted token always takes the fallback. Searching for `token_id=` finds tokens Knox did not mint, `token_jti=sha256:` finds tokens whose issuer set no `jti`, and both on one line means neither identifier was available.
 sub                    | The token's subject.
 act_chain              | The token's actor chain, most recent actor first. Token field, so present only for a delegation token.
-act_unreadable         | The raw `act` claim, when the claim is present but no actor chain can be read from it. Distinguishes a corrupt `act` claim from an absent one, which `act_chain` alone cannot.
+act_unreadable         | The raw `act` claim, when the claim is present but no actor chain can be read from it, so that what the corrupt value held is recoverable. An absent claim omits `act_chain` altogether, so an empty `act_chain` already means the claim was present and unreadable.
 aud                    | The `aud` claim as presented, comma-joined. Empty when the token carries none.
 dest_service           | The destination server-name header's value. Request context field.
 dest_spiffe_id         | The destination SPIFFE-id header's value. Request context field.

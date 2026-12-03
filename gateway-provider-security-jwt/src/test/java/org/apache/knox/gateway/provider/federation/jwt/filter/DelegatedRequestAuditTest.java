@@ -233,9 +233,9 @@ public class DelegatedRequestAuditTest {
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.FAILURE, entry.outcome());
-    // No token_jti here: this record carries exactly the fields it has always carried.
-    assertTrue(entry.message(), entry.message().startsWith(
-        "event_type=delegated_request_rejected token_id= sub=alice act_chain=" + ACTOR
+    assertStableJti(entry.message());
+    assertTrue(entry.message(), withStableJti(entry.message()).startsWith(
+        "event_type=delegated_request_rejected token_id= token_jti=<jti> sub=alice act_chain=" + ACTOR
             + expectedSuffixStart));
   }
 

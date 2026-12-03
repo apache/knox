@@ -447,6 +447,7 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
         self.assertEqual(rejection.fields, {
             "event_type": "delegated_request_rejected",
             "token_id": check.fields.get("token_id"),
+            "token_jti": check.fields.get("token_jti"),
             "sub": TOM_USER,
             "act_chain": ACTOR_USER,
             "dest_service": OTHER_DESTINATION_SERVICE,
