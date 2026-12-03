@@ -684,6 +684,38 @@ public class DefaultKeystoreServiceTest {
     verify(masterService);
   }
 
+  @Test
+  public void testWriteInvalidatesAliasesThatDifferOnlyInCase() throws Exception {
+    final String clusterName = "cluster";
+
+    final MasterService masterService = createMock(MasterService.class);
+    expect(masterService.getMasterSecret()).andReturn("master_password".toCharArray()).anyTimes();
+    replay(masterService);
+
+    final GatewayConfigImpl config = createGatewayConfig(testFolder.newFolder().toPath());
+
+    final DefaultKeystoreService keystoreService = new DefaultKeystoreService();
+    keystoreService.setMasterService(masterService);
+    keystoreService.init(config, Collections.emptyMap());
+
+    keystoreService.addCredentialForCluster(clusterName, "MyAlias", "value-1");
+    final Path credentialStorePath = credentialStorePath(config, clusterName);
+    final FileTime lastModifiedTime = backdate(credentialStorePath);
+    final long size = Files.size(credentialStorePath);
+    assertEquals("value-1", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "MyAlias")));
+
+    keystoreService.addCredentialForCluster(clusterName, "myalias", "value-2");
+    assertEquals(size, Files.size(credentialStorePath));
+    Files.setLastModifiedTime(credentialStorePath, lastModifiedTime);
+    assertEquals("value-2", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "MyAlias")));
+
+    keystoreService.removeCredentialForCluster(clusterName, "myalias");
+    Files.setLastModifiedTime(credentialStorePath, lastModifiedTime);
+    assertNull(keystoreService.getCredentialForCluster(clusterName, "MyAlias"));
+
+    verify(masterService);
+  }
+
   private static Path credentialStorePath(GatewayConfig config, String clusterName) {
     return Paths.get(config.getGatewayKeystoreDir(), clusterName + DefaultKeystoreService.CREDENTIALS_SUFFIX
         + config.getCredentialStoreType().toLowerCase(Locale.ROOT));

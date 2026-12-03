@@ -68,7 +68,6 @@ import java.security.cert.X509Certificate;
 import java.text.MessageFormat;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -387,7 +386,7 @@ public class DefaultKeystoreService implements KeystoreService {
     // Needed to prevent read then write synchronization issue where alias is not added
     keyStoreLock.writeLock().lock();
     try {
-      removeFromCache(clusterName, credentials.keySet());
+      removeFromCache(clusterName);
       // Change a private copy; the cached instance is shared with readers
       final Path keyStoreFilePath = credentialStorePath(clusterName);
       KeyStore ks = loadKeyStore(keyStoreFilePath, this.credentialStoreType, masterService.getMasterSecret());
@@ -483,7 +482,7 @@ public class DefaultKeystoreService implements KeystoreService {
             ks.deleteEntry(alias);
           }
         }
-        removeFromCache(clusterName, aliases);
+        removeFromCache(clusterName);
 
         // Update the keystore file once to reflect all the alias deletions
         writeKeyStoreToFile(ks, keyStoreFilePath, masterService.getMasterSecret());
@@ -521,12 +520,8 @@ public class DefaultKeystoreService implements KeystoreService {
   /**
    * Called only from within critical sections of other methods above.
    */
-  private void removeFromCache(String clusterName, Set<String> aliases) {
-    Set<CacheKey> keys = new HashSet<>();
-    for (String alias : aliases) {
-      keys.add(CacheKey.of(clusterName, alias));
-    }
-    cache.invalidateAll(keys);
+  private void removeFromCache(String clusterName) {
+    cache.asMap().keySet().removeIf(key -> key.clusterName.equals(clusterName));
   }
 
   @Override
