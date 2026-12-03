@@ -99,7 +99,6 @@ final class JwtRequestAuditing {
 
   static void audienceChecked(final HttpServletRequest request, final JWT token, final Destination destination,
       final AudienceCheck check, final AudienceValidationResult result) {
-    request.setAttribute(DESTINATION_ATTRIBUTE, destination);
     final StringBuilder message =
         commonFields(isDelegated(token) ? "delegated_audience_check" : "audience_check", token);
     appendTokenAudience(message, token);
@@ -115,6 +114,11 @@ final class JwtRequestAuditing {
     }
     auditor.audit(Action.AUDIENCE_VALIDATION, resourceName(request), ResourceType.URI,
         result.isValid() ? ActionOutcome.SUCCESS : ActionOutcome.FAILURE, message.toString());
+  }
+
+  /** Keeps {@code destination} for a later rejection record on the same request. */
+  static void recordDestination(final HttpServletRequest request, final Destination destination) {
+    request.setAttribute(DESTINATION_ATTRIBUTE, destination);
   }
 
   static void rejected(final HttpServletRequest request, final JWT token, final String reason, final String detail) {
@@ -168,9 +172,11 @@ final class JwtRequestAuditing {
         || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR;
   }
 
-  // So that, e.g., a sub of "alice result=accepted" cannot be read as two fields.
+  // So that a sub of "alice result=accepted" cannot be read as two fields, and so that the "|"
+  // AuditLayout separates the record's columns with never appears unquoted inside one.
   private static String quoteIfNeeded(final String value) {
-    if (value.chars().noneMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '"')) {
+    if (value.chars().noneMatch(c ->
+        Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '"' || c == '|')) {
       return value;
     }
     return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';

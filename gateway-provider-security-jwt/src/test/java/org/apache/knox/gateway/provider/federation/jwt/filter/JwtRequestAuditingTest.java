@@ -76,6 +76,8 @@ public class JwtRequestAuditingTest {
         JwtRequestAuditing.field("sub", "alice\u00A0result=accepted"));
     assertEquals("sub=\"a\\\"b\\\\c\"", JwtRequestAuditing.field("sub", "a\"b\\c"));
     assertEquals("sub=a?b", JwtRequestAuditing.field("sub", "a\nb"));
+    // "|" separates the record's own columns, so it must never appear unquoted in a value.
+    assertEquals("sub=\"a|b\"", JwtRequestAuditing.field("sub", "a|b"));
   }
 
   @Test

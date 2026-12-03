@@ -489,7 +489,9 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     final RequestDestination destination = new RequestDestination(request);
     final JwtRequestAuditing.AudienceCheck check = destination.auditedCheck();
     final AudienceValidationResult result = evaluate(token, configuredAudiences, check, destination);
-    JwtRequestAuditing.audienceChecked(request, token, destination.auditedDestination(), check, result);
+    final JwtRequestAuditing.Destination audited = destination.auditedDestination();
+    JwtRequestAuditing.recordDestination(request, audited);
+    JwtRequestAuditing.audienceChecked(request, token, audited, check, result);
     return result;
   }
 
@@ -690,10 +692,12 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   }
 
   /**
-   * The failure reason for an entry's resource path. An entry with no resource path, or exactly
-   * {@code "/"}, is a wildcard that matches any request path -- see the class javadoc on why that
-   * means "the whole service" rather than being under-specified -- so it never needs the path
-   * header read. An entry that does specify a path fails when the header carried no usable value.
+   * The failure reason for an entry's resource path. An entry with no resource path parses to one
+   * of exactly {@code "/"} -- {@link AudienceResource} normalizes it, so there is no separate
+   * empty case here -- and that is a wildcard matching any request path; see the class javadoc on
+   * why that means "the whole service" rather than being under-specified. Such an entry never
+   * needs the path header read. An entry that does specify a path fails when the header carried no
+   * usable value.
    */
   private static Optional<String> pathFailureReason(final AudienceResource candidate,
       final RequestDestination destination) {
