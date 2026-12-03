@@ -68,7 +68,6 @@ import java.security.cert.X509Certificate;
 import java.text.MessageFormat;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -88,7 +87,7 @@ public class DefaultKeystoreService implements KeystoreService {
   private static GatewayMessages LOG = MessagesFactory.get(GatewayMessages.class);
   private static GatewayResources RES = ResourcesFactory.get(GatewayResources.class);
 
-  Cache<CacheKey, String> cache;
+  Cache<CacheKey, CachedCredential> cache;
 
   /*
    * Writers hold the write lock; readers share the read lock, so loads of different files run in
@@ -387,7 +386,7 @@ public class DefaultKeystoreService implements KeystoreService {
     // Needed to prevent read then write synchronization issue where alias is not added
     keyStoreLock.writeLock().lock();
     try {
-      removeFromCache(clusterName, credentials.keySet());
+      removeFromCache(clusterName);
       // Change a private copy; the cached instance is shared with readers
       final Path keyStoreFilePath = credentialStorePath(clusterName);
       KeyStore ks = loadKeyStore(keyStoreFilePath, this.credentialStoreType, masterService.getMasterSecret());
@@ -400,7 +399,6 @@ public class DefaultKeystoreService implements KeystoreService {
 
         // Write all the changes once
         writeKeyStoreToFile(ks, keyStoreFilePath, masterService.getMasterSecret());
-        addToCache(clusterName, credentials);
       } catch (KeyStoreException | IOException | CertificateException | NoSuchAlgorithmException e) {
         LOG.failedToAddCredentialForCluster(clusterName, e);
       }
@@ -412,7 +410,8 @@ public class DefaultKeystoreService implements KeystoreService {
   @Override
   public char[] getCredentialForCluster(String clusterName, String alias)
       throws KeystoreServiceException {
-    char[] credential = checkCache(clusterName, alias);
+    final Path credentialStorePath = keyStoreCacheKey(credentialStorePath(clusterName));
+    char[] credential = checkCache(clusterName, alias, credentialStorePath);
     if (credential != null) {
       return credential;
     }
@@ -421,12 +420,18 @@ public class DefaultKeystoreService implements KeystoreService {
     // and putting it into the cache
     keyStoreLock.readLock().lock();
     try {
-      credential = checkCache(clusterName, alias);
+      credential = checkCache(clusterName, alias, credentialStorePath);
       if (credential == null) {
+        final long loadStartedAt = System.currentTimeMillis();
+        final KeyStoreFileStamp stamp = KeyStoreFileStamp.read(credentialStorePath);
         KeyStore ks = getCredentialStoreForCluster(clusterName);
         if (ks != null) {
           try {
-            credential = getCredentialForCluster(clusterName, alias, ks);
+            credential = readCredential(alias, ks);
+            if (credential != null) {
+              addToCache(clusterName, alias,
+                  new CachedCredential(new String(credential), credentialStorePath, stamp, loadStartedAt));
+            }
           } catch (KeystoreServiceException e) {
             LOG.failedToGetCredentialForCluster(clusterName, e);
           }
@@ -441,18 +446,17 @@ public class DefaultKeystoreService implements KeystoreService {
 
   @Override
   public char[] getCredentialForCluster(String clusterName, String alias, KeyStore ks) throws KeystoreServiceException {
+    return readCredential(alias, ks);
+  }
+
+  private char[] readCredential(String alias, KeyStore ks) throws KeystoreServiceException {
     try {
-      char[] credential = null;
       Key credentialKey = ks.getKey(alias, masterService.getMasterSecret());
       if (credentialKey == null) {
         credentialKey = ks.getKey(alias.toLowerCase(Locale.ROOT), masterService.getMasterSecret());
       }
-      if (credentialKey != null) {
-        final String credentialString = new String(credentialKey.getEncoded(), StandardCharsets.UTF_8);
-        credential = credentialString.toCharArray();
-        addToCache(clusterName, alias, credentialString);
-      }
-      return credential;
+      return credentialKey == null ? null
+          : new String(credentialKey.getEncoded(), StandardCharsets.UTF_8).toCharArray();
     } catch (UnrecoverableKeyException | KeyStoreException | NoSuchAlgorithmException e) {
       throw new KeystoreServiceException(e);
     }
@@ -478,7 +482,7 @@ public class DefaultKeystoreService implements KeystoreService {
             ks.deleteEntry(alias);
           }
         }
-        removeFromCache(clusterName, aliases);
+        removeFromCache(clusterName);
 
         // Update the keystore file once to reflect all the alias deletions
         writeKeyStoreToFile(ks, keyStoreFilePath, masterService.getMasterSecret());
@@ -493,36 +497,31 @@ public class DefaultKeystoreService implements KeystoreService {
   /**
    * Safe to call without holding the keystore lock.
    */
-  private char[] checkCache(String clusterName, String alias) {
-    final String cachedCredential = cache.getIfPresent(CacheKey.of(clusterName, alias));
-    return cachedCredential == null ? null : cachedCredential.toCharArray();
-  }
-
-  /**
-   * Called only from within critical sections of other methods above.
-   */
-  private void addToCache(String clusterName, String alias, String credentialString) {
-    cache.put(CacheKey.of(clusterName, alias), credentialString);
-  }
-
-  /**
-   * Called only from within critical sections of other methods above.
-   */
-  private void addToCache(String clusterName, Map<String, String> credentials) {
-    for (String alias : credentials.keySet()) {
-      cache.put(CacheKey.of(clusterName, alias), credentials.get(alias));
+  private char[] checkCache(String clusterName, String alias, Path credentialStorePath) {
+    final CacheKey key = CacheKey.of(clusterName, alias);
+    final CachedCredential cachedCredential = cache.getIfPresent(key);
+    if (cachedCredential == null) {
+      return null;
     }
+    if (!cachedCredential.isCurrent(credentialStorePath, KeyStoreFileStamp.read(credentialStorePath))) {
+      cache.asMap().remove(key, cachedCredential);
+      return null;
+    }
+    return cachedCredential.getValue().toCharArray();
   }
 
   /**
    * Called only from within critical sections of other methods above.
    */
-  private void removeFromCache(String clusterName, Set<String> aliases) {
-    Set<CacheKey> keys = new HashSet<>();
-    for (String alias : aliases) {
-      keys.add(CacheKey.of(clusterName, alias));
-    }
-    cache.invalidateAll(keys);
+  private void addToCache(String clusterName, String alias, CachedCredential credential) {
+    cache.put(CacheKey.of(clusterName, alias), credential);
+  }
+
+  /**
+   * Called only from within critical sections of other methods above.
+   */
+  private void removeFromCache(String clusterName) {
+    cache.asMap().keySet().removeIf(key -> key.clusterName.equals(clusterName));
   }
 
   @Override

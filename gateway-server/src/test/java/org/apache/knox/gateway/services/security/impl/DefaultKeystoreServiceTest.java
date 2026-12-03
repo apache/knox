@@ -582,25 +582,149 @@ public class DefaultKeystoreServiceTest {
 
     final GatewayConfigImpl gatewayConfig = createGatewayConfig(testFolder.newFolder().toPath());
 
-    final DefaultKeystoreService keystoreService = new DefaultKeystoreService();
+    final CountingDefaultKeystoreService keystoreService = new CountingDefaultKeystoreService();
     keystoreService.setMasterService(masterService);
     keystoreService.init(gatewayConfig, null);
 
     keystoreService.addCredentialForCluster(clusterName, credentialAlias, credentialValue);
+    backdate(credentialStorePath(gatewayConfig, clusterName));
+    assertEquals(credentialValue, new String(keystoreService.getCredentialForCluster(clusterName, credentialAlias)));
 
-    // changing the security folder so that we "invalidate" the previously created
-    // keystore and rely on the cache when fetching a credential for an alias
-    gatewayConfig.set(GatewayConfigImpl.SECURITY_DIR, gatewayConfig.getGatewaySecurityDir() + "_other");
-    keystoreService.init(gatewayConfig, null);
-
-    // A request for a existing alias should return the expected value from cache.
-    // Since the service now has a new security folder set it should return 'null'
-    // if the cache did not contain the previously added value
-    final char[] keyValue = keystoreService.getCredentialForCluster(clusterName, credentialAlias);
-    assertNotNull(keyValue);
-    assertEquals(credentialValue, new String(keyValue));
+    keystoreService.clearCounts();
+    assertEquals(credentialValue, new String(keystoreService.getCredentialForCluster(clusterName, credentialAlias)));
+    assertEquals(credentialValue, new String(keystoreService.getCredentialForCluster(clusterName, credentialAlias)));
+    assertEquals(0, keystoreService.loadCount);
 
     verify(masterService);
+  }
+
+  @Test
+  public void testCachedCredentialIsReloadedWhenAnotherProcessChangesTheCredentialStore() throws Exception {
+    testCachedCredentialIsReloadedWhenAnotherProcessChangesTheCredentialStore(true);
+    testCachedCredentialIsReloadedWhenAnotherProcessChangesTheCredentialStore(false);
+  }
+
+  private void testCachedCredentialIsReloadedWhenAnotherProcessChangesTheCredentialStore(boolean fileCacheEnabled)
+      throws Exception {
+    final String clusterName = "__gateway";
+    final String rotatedAlias = "rotated_alias";
+    final String removedAlias = "removed_alias";
+
+    final MasterService masterService = createMock(MasterService.class);
+    expect(masterService.getMasterSecret()).andReturn("master_password".toCharArray()).anyTimes();
+    replay(masterService);
+
+    final GatewayConfigImpl config = createGatewayConfig(testFolder.newFolder().toPath());
+    config.set("gateway.keystore.file.cache.enabled", String.valueOf(fileCacheEnabled));
+
+    final CountingDefaultKeystoreService keystoreService = new CountingDefaultKeystoreService();
+    keystoreService.setMasterService(masterService);
+    keystoreService.init(config, Collections.emptyMap());
+
+    final Map<String, String> credentials = new HashMap<>();
+    credentials.put(rotatedAlias, "old_value");
+    credentials.put(removedAlias, "removed_value");
+    keystoreService.addCredentialsForCluster(clusterName, credentials);
+
+    final Path credentialStorePath = credentialStorePath(config, clusterName);
+    final FileTime lastModifiedTime = backdate(credentialStorePath);
+    assertEquals("old_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, rotatedAlias)));
+    assertEquals("removed_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, removedAlias)));
+
+    keystoreService.clearCounts();
+    assertEquals("old_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, rotatedAlias)));
+    assertEquals("removed_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, removedAlias)));
+    assertEquals(0, keystoreService.loadCount);
+
+    final DefaultKeystoreService otherProcess = new DefaultKeystoreService();
+    otherProcess.setMasterService(masterService);
+    otherProcess.init(config, Collections.emptyMap());
+    otherProcess.addCredentialForCluster(clusterName, rotatedAlias, "new_value");
+    otherProcess.removeCredentialForCluster(clusterName, removedAlias);
+    Files.setLastModifiedTime(credentialStorePath, FileTime.fromMillis(lastModifiedTime.toMillis() + 1000L));
+
+    assertEquals("new_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, rotatedAlias)));
+    assertNull(keystoreService.getCredentialForCluster(clusterName, removedAlias));
+    assertNull(keystoreService.getCredentialForCluster(clusterName, removedAlias));
+
+    keystoreService.clearCounts();
+    assertEquals("new_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, rotatedAlias)));
+    assertEquals(0, keystoreService.loadCount);
+
+    verify(masterService);
+  }
+
+  @Test
+  public void testCredentialAddedInProcessIsReturnedAfterOtherCachedAliases() throws Exception {
+    final String clusterName = "cluster";
+
+    final MasterService masterService = createMock(MasterService.class);
+    expect(masterService.getMasterSecret()).andReturn("master_password".toCharArray()).anyTimes();
+    replay(masterService);
+
+    final GatewayConfigImpl config = createGatewayConfig(testFolder.newFolder().toPath());
+
+    final DefaultKeystoreService keystoreService = new DefaultKeystoreService();
+    keystoreService.setMasterService(masterService);
+    keystoreService.init(config, Collections.emptyMap());
+
+    keystoreService.addCredentialForCluster(clusterName, "first", "first_value");
+    backdate(credentialStorePath(config, clusterName));
+    assertEquals("first_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "first")));
+
+    keystoreService.addCredentialForCluster(clusterName, "first", "changed_value");
+    keystoreService.addCredentialForCluster(clusterName, "second", "second_value");
+    assertEquals("changed_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "first")));
+    assertEquals("second_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "second")));
+
+    keystoreService.removeCredentialForCluster(clusterName, "first");
+    assertNull(keystoreService.getCredentialForCluster(clusterName, "first"));
+    assertEquals("second_value", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "second")));
+
+    verify(masterService);
+  }
+
+  @Test
+  public void testWriteInvalidatesAliasesThatDifferOnlyInCase() throws Exception {
+    final String clusterName = "cluster";
+
+    final MasterService masterService = createMock(MasterService.class);
+    expect(masterService.getMasterSecret()).andReturn("master_password".toCharArray()).anyTimes();
+    replay(masterService);
+
+    final GatewayConfigImpl config = createGatewayConfig(testFolder.newFolder().toPath());
+
+    final DefaultKeystoreService keystoreService = new DefaultKeystoreService();
+    keystoreService.setMasterService(masterService);
+    keystoreService.init(config, Collections.emptyMap());
+
+    keystoreService.addCredentialForCluster(clusterName, "MyAlias", "value-1");
+    final Path credentialStorePath = credentialStorePath(config, clusterName);
+    final FileTime lastModifiedTime = backdate(credentialStorePath);
+    final long size = Files.size(credentialStorePath);
+    assertEquals("value-1", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "MyAlias")));
+
+    keystoreService.addCredentialForCluster(clusterName, "myalias", "value-2");
+    assertEquals(size, Files.size(credentialStorePath));
+    Files.setLastModifiedTime(credentialStorePath, lastModifiedTime);
+    assertEquals("value-2", String.valueOf(keystoreService.getCredentialForCluster(clusterName, "MyAlias")));
+
+    keystoreService.removeCredentialForCluster(clusterName, "myalias");
+    Files.setLastModifiedTime(credentialStorePath, lastModifiedTime);
+    assertNull(keystoreService.getCredentialForCluster(clusterName, "MyAlias"));
+
+    verify(masterService);
+  }
+
+  private static Path credentialStorePath(GatewayConfig config, String clusterName) {
+    return Paths.get(config.getGatewayKeystoreDir(), clusterName + DefaultKeystoreService.CREDENTIALS_SUFFIX
+        + config.getCredentialStoreType().toLowerCase(Locale.ROOT));
+  }
+
+  private static FileTime backdate(Path file) throws IOException {
+    final FileTime lastModifiedTime = FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1));
+    Files.setLastModifiedTime(file, lastModifiedTime);
+    return lastModifiedTime;
   }
 
   @Test

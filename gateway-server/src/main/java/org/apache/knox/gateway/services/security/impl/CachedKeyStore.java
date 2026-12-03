@@ -17,7 +17,6 @@
  */
 package org.apache.knox.gateway.services.security.impl;
 
-import java.nio.file.attribute.FileTime;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 
@@ -25,12 +24,6 @@ import java.security.MessageDigest;
  * A loaded keystore, with the file stamp, store type and password digest it was loaded with.
  */
 final class CachedKeyStore {
-  /*
-   * A file changed twice within its file system's timestamp granularity may keep the same stamp, so a
-   * store loaded within this window of its last change is checked again once the window has passed.
-   */
-  private static final long FILE_TIMESTAMP_GRANULARITY_MILLIS = 2000L;
-
   private final String storeType;
   private final byte[] passwordDigest;
   private final KeyStoreFileStamp stamp;
@@ -43,13 +36,7 @@ final class CachedKeyStore {
     this.passwordDigest = passwordDigest;
     this.stamp = stamp;
     this.keyStore = keyStore;
-    // A change within the timestamp granularity of the last one may not show in the stamp
-    final FileTime lastModifiedTime = stamp == null ? null : stamp.getLastModifiedTime();
-    if (lastModifiedTime != null && lastModifiedTime.toMillis() > loadStartedAt - FILE_TIMESTAMP_GRANULARITY_MILLIS) {
-      this.validUntil = lastModifiedTime.toMillis() + FILE_TIMESTAMP_GRANULARITY_MILLIS;
-    } else {
-      this.validUntil = Long.MAX_VALUE;
-    }
+    this.validUntil = KeyStoreFileStamp.validUntil(stamp, loadStartedAt);
   }
 
   KeyStore getKeyStore() {
