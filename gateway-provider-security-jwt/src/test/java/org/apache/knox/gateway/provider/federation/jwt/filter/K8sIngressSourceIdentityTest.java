@@ -163,7 +163,7 @@ public class K8sIngressSourceIdentityTest {
         mismatchingActorToken(AUD)).isValid());
   }
 
-  // ---- what must not be read as the ingress ----
+  // ---- Ingress mismatches by spiffe id section ----
 
   @Test
   public void testADifferentNamespaceIsNotTheIngress() throws Exception {
@@ -211,7 +211,7 @@ public class K8sIngressSourceIdentityTest {
         mismatchingActorToken(AUD), null));
   }
 
-  // ---- every other comparison still runs for an exempted request ----
+  // ---- destination comparison still runs for an exempted request ----
 
   @Test
   public void testAnIngressSourceDoesNotSkipTheDestinationComparison() throws Exception {

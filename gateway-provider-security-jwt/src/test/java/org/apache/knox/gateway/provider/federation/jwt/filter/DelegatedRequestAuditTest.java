@@ -306,5 +306,4 @@ public class DelegatedRequestAuditTest {
       return signatureValid;
     }
   }
-
 }

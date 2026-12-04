@@ -122,7 +122,6 @@ public class JwtRequestAuditingTest {
     assertNull(JwtRequestAuditing.withoutQuery(null));
   }
 
-
   // ---- the token identifier ----
 
   /** A structurally valid JWT whose claims and signature segment are exactly as given. */

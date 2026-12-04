@@ -131,7 +131,7 @@ public class K8sServerNameHeaderToleranceTest {
         token, null).isValid());
   }
 
-  // ---- every other comparison still runs when the service name is skipped ----
+  // ---- other validations and comparisons work, ignoring the service name value ----
 
   @Test
   public void testASkippedHeaderStillLeavesTheNamespaceCompared() throws Exception {

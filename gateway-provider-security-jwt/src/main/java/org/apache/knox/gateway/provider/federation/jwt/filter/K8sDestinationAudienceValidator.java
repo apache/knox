@@ -148,6 +148,14 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   public static final String SERVER_NAME_CLUSTER_SUFFIX_DEFAULT = ".svc.cluster.local";
 
   /**
+   * Whether an unusable destination server-name header skips the service-name comparison rather
+   * than failing the request. Defaults to {@code false}, which fails the request. Requires
+   * {@link #SERVER_NAME_HEADER_PARAM} and {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM}.
+   */
+  public static final String SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM =
+      PARAM_PREFIX + "server.name.header.allow.invalid.value";
+
+  /**
    * Name of the request header carrying the path to match against the {@code aud} entry's
    * resource-path segment. No default: if left unset, the resource path is not matched.
    *
@@ -179,15 +187,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    */
   public static final String CLUSTER_DOMAINS_PARAM = PARAM_PREFIX + "cluster-domains";
   public static final String CLUSTER_DOMAINS_DEFAULT = "service.local";
-
-  /**
-   * Whether an unusable destination server-name header skips the service-name comparison rather
-   * than failing the request, for a destination off the mesh whose injector has only a pod address
-   * to put there. Defaults to {@code false}, which fails the request. Requires
-   * {@link #SERVER_NAME_HEADER_PARAM} and {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM}.
-   */
-  public static final String SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM =
-      PARAM_PREFIX + "server.name.header.allow.invalid.value";
 
   /**
    * Whether the {@code aud} claim must be non-empty and every entry must match (@code true), or
@@ -449,7 +448,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     enforceActSubIsServiceAccount =
         Boolean.parseBoolean(filterConfig.getInitParameter(ENFORCE_ACT_SUB_IS_SERVICE_ACCOUNT_PARAM));
 
-    // Parsed whether or not anything reads the list, so a malformed entry fails the topology.
     final String ingressSourceSpiffeIdsParam =
         blankToNull(filterConfig.getInitParameter(INGRESS_SOURCE_SPIFFE_IDS_PARAM));
     ingressSourceSpiffeIds = new ArrayList<>();
@@ -695,20 +693,19 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * The failure reason for an entry's resource path. An entry with no resource path parses to one
    * of exactly {@code "/"} -- {@link AudienceResource} normalizes it, so there is no separate
    * empty case here -- and that is a wildcard matching any request path; see the class javadoc on
-   * why that means "the whole service" rather than being under-specified. Such an entry never
-   * needs the path header read. An entry that does specify a path fails when the header carried no
-   * usable value.
+   * why that means "the whole service". Such an entry never needs the path header read. An entry
+   * that does specify a path fails when the header carried no usable value.
    */
   private static Optional<String> pathFailureReason(final AudienceResource candidate,
       final RequestDestination destination) {
     if ("/".equals(candidate.resourcePathRaw())) {
       return Optional.empty();
     }
-    if (destination.pathUnusable()) {
-      return Optional.of("the path header carried no usable value and this entry specifies a resource path");
-    }
     if (destination.pathNotCompared()) {
       return Optional.empty();
+    }
+    if (destination.pathUnusable()) {
+      return Optional.of("the path header carried no usable value and this entry specifies a resource path");
     }
     final String requestPath = destination.path();
     if (requestPath.equals(candidate.resourcePathRaw())
@@ -729,8 +726,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
   /**
    * The one value of a trusted header, or {@code null} when it is absent, empty, or carried more
-   * than once -- several values are ambiguous about which component set the header, so the value
-   * is not resolved by taking the first.
+   * than once.
    */
   private static String trustedHeaderValue(final HttpServletRequest request, final String headerName) {
     final Enumeration<String> values = request.getHeaders(headerName);
