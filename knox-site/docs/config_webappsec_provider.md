@@ -149,6 +149,21 @@ Name                     | Description | Default
 strict.transport.enabled | This parameter enables the HTTP Strict-Transport-Security response header|false
 strict.transport         | This parameter specifies a particular value for the HTTP Strict-Transport-Security header. Default value is max-age=31536000. You can also use `max-age=<expire-time>` or `max-age=<expire-time>; includeSubDomains` or `max-age=<expire-time>;preload`|max-age=31536000
 
+##### HTTP Security Headers
+
+Arbitrary HTTP response headers, such as Content-Security-Policy or Referrer-Policy, can be added to every response. Each `security.header.<Header-Name>` parameter adds the header `<Header-Name>` with the parameter's value.
+
+    <param><name>security.header.enabled</name><value>true</value></param>
+    <param><name>security.header.Content-Security-Policy</name><value>default-src 'self'</value></param>
+    <param><name>security.header.Referrer-Policy</name><value>no-referrer</value></param>
+
+###### Config
+
+Name                            | Description | Default
+--------------------------------|-------------|---------
+security.header.enabled         | This parameter enables adding the configured security headers to responses|false
+security.header.&lt;Header-Name&gt; | The value of the `<Header-Name>` response header|none
+
 ##### Rate limiting
 
 Rate limiting is very useful for limiting exposure to abuse from request flooding, whether malicious, or as a result of a misconfigured client.

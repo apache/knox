@@ -77,6 +77,35 @@ public class XFrameOptionsFilterTest {
       XFrameOptionsFilter filter = new XFrameOptionsFilter();
       Properties props = new Properties();
       props.put("xframe.options.enabled", "true");
+      props.put("xframe.options.value", "SAMEORIGIN");
+      filter.init(new TestFilterConfig(props));
+
+      HttpServletRequest request = EasyMock.createNiceMock(
+          HttpServletRequest.class);
+      HttpServletResponse response = EasyMock.createNiceMock(
+          HttpServletResponse.class);
+      EasyMock.replay(request);
+      EasyMock.replay(response);
+
+      TestFilterChain chain = new TestFilterChain();
+      filter.doFilter(request, response, chain);
+      Assert.assertTrue("doFilterCalled should not be false.",
+          chain.doFilterCalled );
+      Assert.assertEquals("Options value incorrect should be SAMEORIGIN but is: "
+                              + options, "SAMEORIGIN", options);
+
+      Assert.assertEquals("X-Frame-Options count not equal to 1.", 1, headers.size());
+    } catch (ServletException se) {
+      fail("Should NOT have thrown a ServletException.");
+    }
+  }
+
+  @Test
+  public void testLegacyOptionsParam() throws Exception {
+    try {
+      XFrameOptionsFilter filter = new XFrameOptionsFilter();
+      Properties props = new Properties();
+      props.put("xframe.options.enabled", "true");
       props.put("xframe.options", "SAMEORIGIN");
       filter.init(new TestFilterConfig(props));
 
