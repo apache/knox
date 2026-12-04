@@ -120,6 +120,52 @@ public class ClientIdAndClientSecretFederationFilterTest extends TokenIDAsHTTPBa
         Assert.assertNotNull(chain.subject);
     }
 
+    /*
+     * KNOX-3601: exchanging a CLIENTID client secret through the client_credentials grant is the
+     * intended use, so it is accepted without JWTFederationFilter.ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN.
+     */
+    @Test
+    public void testVerifyClientCredentialsFlowWithClientIdSecret() throws Exception {
+        final String topologyName = "jwt-topology";
+        final String tokenId = "4e0c548b-6568-4061-a3dc-62908087650a";
+        final String passcode = "0138aaed-ca2a-47f1-8ed8-e0c397596f95";
+        String passcodeToken = "TkdVd1l6VTBPR0l0TmpVMk9DMDBNRFl4TFdFelpHTXROakk1TURnd09EYzJOVEJoOjpNREV6T0dGaFpXUXRZMkV5WVMwME4yWXhMVGhsWkRndFpUQmpNemszTlRrMlpqazE=";
+
+        final TokenStateService tokenStateService = EasyMock.createNiceMock(TokenStateService.class);
+        EasyMock.expect(tokenStateService.getTokenExpiration(tokenId)).andReturn(Long.MAX_VALUE).anyTimes();
+
+        final TokenMetadata tokenMetadata = EasyMock.createNiceMock(TokenMetadata.class);
+        EasyMock.expect(tokenMetadata.isEnabled()).andReturn(true).anyTimes();
+        EasyMock.expect(tokenMetadata.getPasscode()).andReturn(passcodeToken).anyTimes();
+        EasyMock.expect(tokenMetadata.isClientId()).andReturn(true).anyTimes();
+        EasyMock.expect(tokenStateService.getTokenMetadata(EasyMock.anyString())).andReturn(tokenMetadata).anyTimes();
+
+        final Properties filterConfigProps = getProperties();
+        filterConfigProps.put(TokenStateService.CONFIG_SERVER_MANAGED, Boolean.toString(true));
+        filterConfigProps.put(TestFilterConfig.TOPOLOGY_NAME_PROP, topologyName);
+        final FilterConfig filterConfig = new TestFilterConfig(filterConfigProps, tokenStateService);
+        handler.init(filterConfig);
+
+        final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
+        EasyMock.expect(request.getRequestURL()).andReturn(new StringBuffer(SERVICE_URL)).anyTimes();
+        ensureClientCredentials(request, passcodeToken);
+        EasyMock.expect(request.getParameter("client_id")).andReturn(tokenId).anyTimes();
+
+        final HttpServletResponse response = EasyMock.createNiceMock(HttpServletResponse.class);
+        response.sendError(EasyMock.anyInt(), EasyMock.anyString());
+        EasyMock.expectLastCall().andThrow(new AssertionError("client_credentials grant must accept a client secret")).anyTimes();
+        EasyMock.replay(tokenStateService, tokenMetadata, request, response);
+
+        SignatureVerificationCache.getInstance(topologyName, filterConfig).recordSignatureVerification(passcodeVerificationCacheKey(tokenId, passcode));
+
+        final TestFilterChain chain = new TestFilterChain();
+        handler.doFilter(request, response, chain);
+
+        EasyMock.verify(response);
+        Assert.assertTrue(chain.doFilterCalled);
+        Assert.assertNotNull(chain.subject);
+    }
+
     @Test(expected = SecurityException.class)
     public void testFailedVerifyClientCredentialsFlow() throws Exception {
         final String topologyName = "jwt-topology";

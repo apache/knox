@@ -138,4 +138,7 @@ public interface JWTMessages {
 
   @Message(level = MessageLevel.ERROR, text = "Malformed original url passed: {0}")
   void malformedOriginalUrlDomain(String originalMainDomain);
+
+  @Message( level = MessageLevel.WARN, text = "Rejected client secret of {0} used as an access token" )
+  void clientSecretRejectedAsAccessToken(String tokenId);
 }

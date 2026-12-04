@@ -29,6 +29,7 @@ import org.apache.knox.gateway.services.security.token.impl.JWTToken;
 import org.apache.knox.gateway.util.AuthFilterUtils;
 import org.apache.knox.gateway.util.CertificateUtils;
 import org.apache.knox.gateway.util.CookieUtils;
+import org.apache.knox.gateway.util.Tokens;
 
 import javax.security.auth.Subject;
 import javax.servlet.FilterChain;
@@ -66,6 +67,15 @@ public class JWTFederationFilter extends AbstractJWTFilter {
   public static final String CLIENT_ID = "client_id";
   public static final String MISMATCHING_CLIENT_ID_AND_CLIENT_SECRET = "Client credentials flow with mismatching client_id and client_secret";
 
+  // Topology provider param (default false). An OAuth client secret issued by the CLIENTID service is
+  // accepted only as a client_credentials grant credential, to be exchanged for an access token. While
+  // off (the fail-safe default), presenting it directly as an access token (Bearer, or Basic with the
+  // Passcode username) is rejected. Only an explicit "true" restores the old behavior of accepting it.
+  public static final String ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN = "knox.token.allow.client.secret.as.access.token";
+
+  public static final String CLIENT_SECRET_AS_ACCESS_TOKEN_ERROR =
+      "A client secret is not an access token; exchange it for one using the client_credentials grant";
+
   public enum TokenType {
     JWT, Passcode;
   }
@@ -90,6 +100,7 @@ public class JWTFederationFilter extends AbstractJWTFilter {
 
   private String paramName;
   private Set<String> unAuthenticatedPaths = new HashSet<>(20);
+  private boolean allowClientSecretAsAccessToken;
 
   @Override
   public void init( FilterConfig filterConfig ) throws ServletException {
@@ -152,6 +163,8 @@ public class JWTFederationFilter extends AbstractJWTFilter {
     /* prepare a list of allowed unauthenticated paths */
     AuthFilterUtils.addUnauthPaths(unAuthenticatedPaths, unAuthPathString, DEFAULT_AUTH_UNAUTHENTICATED_PATHS_PARAM);
 
+    allowClientSecretAsAccessToken = Boolean.parseBoolean(filterConfig.getInitParameter(ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN));
+
     configureExpectedParameters(filterConfig);
   }
 
@@ -208,17 +221,17 @@ public class JWTFederationFilter extends AbstractJWTFilter {
       }
     }
 
-    Pair<TokenType, String> wireToken = null;
+    WireToken wireToken = null;
     try {
-      wireToken = getWireToken(request);
+      wireToken = parseWireToken(request);
     } catch (SecurityException e) {
       handleValidationError((HttpServletRequest) request, (HttpServletResponse) response, HttpServletResponse.SC_BAD_REQUEST, null);
       throw e;
     }
 
-    if (wireToken != null && wireToken.getLeft() != null && wireToken.getRight() != null) {
-      TokenType tokenType  = wireToken.getLeft();
-      String    tokenValue = wireToken.getRight();
+    if (wireToken != null && wireToken.getType() != null && wireToken.getValue() != null) {
+      TokenType tokenType  = wireToken.getType();
+      String    tokenValue = wireToken.getValue();
 
       if (TokenType.JWT.equals(tokenType)) {
         try {
@@ -244,6 +257,13 @@ public class JWTFederationFilter extends AbstractJWTFilter {
           handleValidationError((HttpServletRequest) request, (HttpServletResponse) response, HttpServletResponse.SC_UNAUTHORIZED,
               "Error while parsing the received passcode token");
         }
+        // Checked before validation: a client secret that is not accepted here is not worth verifying
+        if (isClientSecretPresentedAsAccessToken(wireToken, tokenId)) {
+          log.clientSecretRejectedAsAccessToken(Tokens.getTokenIDDisplayText(tokenId));
+          handleValidationError((HttpServletRequest) request, (HttpServletResponse) response, HttpServletResponse.SC_UNAUTHORIZED,
+              CLIENT_SECRET_AS_ACCESS_TOKEN_ERROR);
+          return;
+        }
         if (validateToken((HttpServletRequest) request, (HttpServletResponse) response, chain, tokenId, passcode)) {
           try {
             Subject subject = createSubjectFromTokenIdentifier(tokenId);
@@ -255,8 +275,66 @@ public class JWTFederationFilter extends AbstractJWTFilter {
       }
     } else {
       // no token provided in header
-      log.missingTokenFromHeader(wireToken);
+      log.missingTokenFromHeader(wireToken == null ? null : wireToken.asPair());
       ((HttpServletResponse) response).sendError(HttpServletResponse.SC_UNAUTHORIZED);
+    }
+  }
+
+  /**
+   * A CLIENTID client secret is a long-lived grant credential: it may only be exchanged for an access
+   * token through the client_credentials grant, unless {@link #ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN} is set.
+   * API keys share the passcode encoding but are meant to be presented directly, so they are not affected.
+   */
+  private boolean isClientSecretPresentedAsAccessToken(final WireToken wireToken, final String tokenId) {
+    if (wireToken.isClientCredentialsGrant() || allowClientSecretAsAccessToken) {
+      return false;
+    }
+    try {
+      return isClientIdToken(tokenId);
+    } catch (UnknownTokenException e) {
+      // not a known token at all; validateToken rejects it with its usual error
+      return false;
+    }
+  }
+
+  /**
+   * A token found on the request, and whether it was presented as the client secret of a
+   * {@code client_credentials} grant (the {@code client_secret} body parameter). That grant is the
+   * only way a CLIENTID client secret may be used, unless {@link #ALLOW_CLIENT_SECRET_AS_ACCESS_TOKEN} is set.
+   */
+  private static final class WireToken {
+    private final TokenType type;
+    private final String value;
+    private final boolean clientCredentialsGrant;
+
+    private WireToken(final TokenType type, final String value, final boolean clientCredentialsGrant) {
+      this.type = type;
+      this.value = value;
+      this.clientCredentialsGrant = clientCredentialsGrant;
+    }
+
+    static WireToken of(final TokenType type, final String value) {
+      return new WireToken(type, value, false);
+    }
+
+    static WireToken clientSecret(final String value) {
+      return new WireToken(TokenType.Passcode, value, true);
+    }
+
+    TokenType getType() {
+      return type;
+    }
+
+    String getValue() {
+      return value;
+    }
+
+    boolean isClientCredentialsGrant() {
+      return clientCredentialsGrant;
+    }
+
+    Pair<TokenType, String> asPair() {
+      return Pair.of(type, value);
     }
   }
 
@@ -280,7 +358,12 @@ public class JWTFederationFilter extends AbstractJWTFilter {
   }
 
   public Pair<TokenType, String> getWireToken(final ServletRequest request) throws IOException {
-      Pair<TokenType, String> parsed = null;
+    final WireToken wireToken = parseWireToken(request);
+    return wireToken == null ? null : wireToken.asPair();
+  }
+
+  private WireToken parseWireToken(final ServletRequest request) throws IOException {
+      WireToken parsed = null;
       String token = null;
       final String header = ((HttpServletRequest)request).getHeader("Authorization");
       if (header != null) {
@@ -292,9 +375,9 @@ public class JWTFederationFilter extends AbstractJWTFilter {
               // if this appears to be a JWT token then attempt to use it as such
               // otherwise assume it is a passcode token
               if (isJWT(token)) {
-                parsed = Pair.of(TokenType.JWT, token);
+                parsed = WireToken.of(TokenType.JWT, token);
               } else {
-                parsed = Pair.of(TokenType.Passcode, token);
+                parsed = WireToken.of(TokenType.Passcode, token);
               }
           } else if (header.toLowerCase(Locale.ROOT).startsWith(BASIC.toLowerCase(Locale.ROOT))) {
               // what follows the Basic designator should be the JWT token or the unique token ID being used
@@ -310,14 +393,14 @@ public class JWTFederationFilter extends AbstractJWTFilter {
       if (parsed == null) {
         token = request.getParameter(this.paramName);
         if (token != null) {
-          parsed = Pair.of(TokenType.JWT, token);
+          parsed = WireToken.of(TokenType.JWT, token);
         }
       }
 
       return parsed;
     }
 
-    private Pair<TokenType, String> parseFromClientCredentialsFlow(ServletRequest request) throws IOException {
+    private WireToken parseFromClientCredentialsFlow(ServletRequest request) throws IOException {
       /*
         POST /{tenant}/oauth2/v2.0/token HTTP/1.1
         Host: login.microsoftonline.com:443
@@ -337,7 +420,7 @@ public class JWTFederationFilter extends AbstractJWTFilter {
       return getClientCredentialsFromRequestBody(request);
     }
 
-    private Pair<TokenType, String> getClientCredentialsFromRequestBody(ServletRequest request) {
+    private WireToken getClientCredentialsFromRequestBody(ServletRequest request) {
         final String grantType = request.getParameter(GRANT_TYPE);
         if (CLIENT_CREDENTIALS.equals(grantType)) {
           // this is indeed a client credentials flow client_id and
@@ -345,13 +428,13 @@ public class JWTFederationFilter extends AbstractJWTFilter {
           // the token as the token_id so we will get that later
           final String clientSecret = request.getParameter(CLIENT_SECRET);
           validateClientID((HttpServletRequest) request, clientSecret);
-          return Pair.of(TokenType.Passcode, clientSecret);
+          return WireToken.clientSecret(clientSecret);
         }
       return null;
     }
 
-    private Pair<TokenType, String> parseFromHTTPBasicCredentials(final String header) {
-      Pair<TokenType, String> parsed = null;
+    private WireToken parseFromHTTPBasicCredentials(final String header) {
+      WireToken parsed = null;
       final String base64Credentials = header.substring(BASIC.length()).trim();
       final byte[] credDecoded = Base64.getDecoder().decode(base64Credentials);
       final String credentials = new String(credDecoded, UTF_8);
@@ -359,7 +442,7 @@ public class JWTFederationFilter extends AbstractJWTFilter {
       String username = values[0];
       String passcode = values[1].isEmpty() ? null : values[1];
       if (TOKEN.equalsIgnoreCase(username) || PASSCODE.equalsIgnoreCase(username)) {
-          parsed = Pair.of(TOKEN.equalsIgnoreCase(username) ? TokenType.JWT : TokenType.Passcode, passcode);
+          parsed = WireToken.of(TOKEN.equalsIgnoreCase(username) ? TokenType.JWT : TokenType.Passcode, passcode);
       }
 
       return parsed;
