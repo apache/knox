@@ -377,10 +377,7 @@ public class DefaultTopologyService extends FileAlterationListenerAdaptor implem
       throws InvalidTopologyException, IOException {
     try {
       return writeTopologyContent(name, content);
-    } catch (InvalidTopologyException e) {
-      auditor.audit(Action.DEPLOY, name, ResourceType.TOPOLOGY, ActionOutcome.FAILURE);
-      throw e;
-    } catch (IOException e) {
+    } catch (InvalidTopologyException | IOException e) {
       auditor.audit(Action.DEPLOY, name, ResourceType.TOPOLOGY, ActionOutcome.FAILURE);
       log.failedToDeployTopology(name, e);
       throw e;
@@ -457,10 +454,8 @@ public class DefaultTopologyService extends FileAlterationListenerAdaptor implem
       if (parse(content) == null) {
         throw new InvalidTopologyException("Topology content could not be parsed");
       }
-    } catch (SAXException e) {
+    } catch (SAXException | ParserConfigurationException | IOException e) {
       throw new InvalidTopologyException("Invalid topology XML: " + e.getMessage());
-    } catch (ParserConfigurationException | IOException e) {
-      throw new InvalidTopologyException("Topology content could not be parsed: " + e.getMessage());
     }
   }
 

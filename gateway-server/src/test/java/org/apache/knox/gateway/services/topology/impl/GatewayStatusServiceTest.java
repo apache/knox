@@ -121,6 +121,6 @@ public class GatewayStatusServiceTest {
     statusService.onTopologyReady("t1");
     statusService.onTopologyDeleted("t1");
     assertEquals(TopologyDeploymentStatus.State.UNKNOWN, statusService.getDeploymentStatus("t1").getState());
-    assertTrue(statusService.status());
+    assertFalse(statusService.status());
   }
 }
