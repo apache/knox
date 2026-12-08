@@ -37,6 +37,15 @@ public interface TopologyService extends Service, ServiceDefinitionChangeListene
 
   void deployTopology(Topology t);
 
+  default TopologyContentDeployment deployTopologyContent(String name, String content)
+      throws InvalidTopologyException, IOException {
+    throw new UnsupportedOperationException("Deploying raw topology content is not supported");
+  }
+
+  default TopologyDeploymentStatus getDeploymentStatus(String topologyName) {
+    return TopologyDeploymentStatus.unknown();
+  }
+
   void redeployTopology(String topologyName);
 
   void addTopologyChangeListener(TopologyListener listener);

@@ -276,6 +276,62 @@ public class TopologyResourceTest {
     EasyMock.verify(ts);
   }
 
+  @Test
+  public void testUploadTopologyRefusesAdmin() throws Exception {
+    TopologyService ts = EasyMock.createMock(TopologyService.class);
+    TopologiesResource res = resourceFor(ts, Collections.emptyList());
+
+    for (String id : List.of("admin", "admin.xml")) {
+      try {
+        res.uploadTopology(id, new org.apache.knox.gateway.service.admin.beans.Topology());
+        fail("Expected WebApplicationException for " + id);
+      } catch (WebApplicationException e) {
+        assertEquals(Response.Status.FORBIDDEN.getStatusCode(), e.getResponse().getStatus());
+      }
+    }
+
+    EasyMock.verify(ts);
+  }
+
+  @Test
+  public void testDeleteTopologyRefusesAdminAndReadOnlyOverride() throws Exception {
+    TopologyService ts = EasyMock.createMock(TopologyService.class);
+    TopologiesResource res = resourceFor(ts, List.of("manager"));
+
+    assertEquals("{ \"deleted\" : false }", res.deleteTopology("admin").getEntity());
+    assertEquals("{ \"deleted\" : false }", res.deleteTopology("manager").getEntity());
+
+    EasyMock.verify(ts);
+  }
+
+  @Test
+  public void testDeleteTopology() throws Exception {
+    Topology sandbox = new Topology();
+    sandbox.setName("sandbox");
+    TopologyService ts = EasyMock.createMock(TopologyService.class);
+    EasyMock.expect(ts.getTopologies()).andReturn(List.of(sandbox)).anyTimes();
+    ts.deleteTopology(sandbox);
+    EasyMock.expectLastCall().once();
+    TopologiesResource res = resourceFor(ts, Collections.emptyList());
+
+    assertEquals("{ \"deleted\" : true }", res.deleteTopology("sandbox").getEntity());
+    assertEquals("{ \"deleted\" : false }", res.deleteTopology("missing").getEntity());
+
+    EasyMock.verify(ts);
+  }
+
+  private TopologiesResource resourceFor(TopologyService ts, List<String> readOnlyTopologies) throws Exception {
+    GatewayServices gs = EasyMock.createNiceMock(GatewayServices.class);
+    EasyMock.expect(gs.getService(ServiceType.TOPOLOGY_SERVICE)).andReturn(ts).anyTimes();
+    GatewayConfig config = EasyMock.createNiceMock(GatewayConfig.class);
+    EasyMock.expect(config.getReadOnlyOverrideTopologyNames()).andReturn(readOnlyTopologies).anyTimes();
+    HttpServletRequest request = mockRequest(gs, config);
+    EasyMock.replay(ts, gs, config, request);
+    TopologiesResource res = new TopologiesResource();
+    setRequestField(res, request);
+    return res;
+  }
+
   private HttpServletRequest mockRequest(GatewayServices gs, GatewayConfig config) {
     ServletContext context = EasyMock.createNiceMock(ServletContext.class);
     EasyMock.expect(context.getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE))

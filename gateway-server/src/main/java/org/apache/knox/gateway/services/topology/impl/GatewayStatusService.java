@@ -18,7 +18,10 @@
 package org.apache.knox.gateway.services.topology.impl;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -29,15 +32,65 @@ import org.apache.knox.gateway.config.GatewayConfig;
 import org.apache.knox.gateway.i18n.messages.MessagesFactory;
 import org.apache.knox.gateway.services.Service;
 import org.apache.knox.gateway.services.ServiceLifecycleException;
+import org.apache.knox.gateway.services.topology.TopologyDeploymentStatus;
 
 public class GatewayStatusService implements Service {
   private static final GatewayMessages LOG = MessagesFactory.get(GatewayMessages.class);
   private final Set<String> deployedTopologies = new HashSet<>();
+  private final Set<String> activeTopologies = new HashSet<>();
+  private final Map<String, String> deploymentFailures = new HashMap<>();
   private Set<String> topologyNamesToCheck = new HashSet<>();
   private GatewayConfig config;
 
   public synchronized void onTopologyReady(String topologyName) {
     deployedTopologies.add(topologyName);
+    activeTopologies.add(topologyName);
+    deploymentFailures.remove(topologyName);
+  }
+
+  public synchronized void onTopologyFailed(String topologyName, Throwable cause) {
+    deployedTopologies.remove(topologyName);
+    activeTopologies.remove(topologyName);
+    deploymentFailures.put(topologyName, describe(cause));
+  }
+
+  public synchronized void onTopologyDeleted(String topologyName) {
+    activeTopologies.remove(topologyName);
+    deploymentFailures.remove(topologyName);
+  }
+
+  public synchronized TopologyDeploymentStatus getDeploymentStatus(String topologyName) {
+    final String failure = deploymentFailures.get(topologyName);
+    if (failure != null) {
+      return TopologyDeploymentStatus.failed(failure);
+    }
+    return activeTopologies.contains(topologyName) ? TopologyDeploymentStatus.deployed() : TopologyDeploymentStatus.unknown();
+  }
+
+  private static String describe(Throwable cause) {
+    if (cause == null) {
+      return "Unknown deployment failure";
+    }
+    final Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+    Throwable current = cause;
+    Throwable deepest = cause;
+    final StringBuilder description = new StringBuilder();
+    String previous = null;
+    while (current != null && visited.add(current)) {
+      final Throwable next = current.getCause();
+      final String message = current.getMessage() == null ? null : current.getMessage().trim();
+      if (message != null && !message.isEmpty() && !message.equals(previous)
+          && (next == null || !message.equals(next.toString()))) {
+        if (description.length() > 0) {
+          description.append(": ");
+        }
+        description.append(message);
+        previous = message;
+      }
+      deepest = current;
+      current = next;
+    }
+    return description.length() > 0 ? description.toString() : deepest.getClass().getName();
   }
 
   public synchronized boolean status() {

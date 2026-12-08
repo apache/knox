@@ -861,4 +861,10 @@ public interface GatewayMessages {
 
   @Message(level = MessageLevel.ERROR, text = "LDAP service not found or not properly registered")
   void ldapServiceNotFound();
+
+  @Message(level = MessageLevel.WARN, text = "Failed to clean up old deployments of topology {0}: {1}")
+  void failedToCleanupDeployments(String topologyName, @StackTrace(level = MessageLevel.DEBUG) Exception e);
+
+  @Message(level = MessageLevel.WARN, text = "Failed to delete temporary topology file {0}: {1}")
+  void failedToDeleteTopologyTempFile(String path, @StackTrace(level = MessageLevel.DEBUG) Exception e);
 }

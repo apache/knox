@@ -175,16 +175,10 @@ public class TopologiesResource {
       throw new BadRequestException("Invalid topology name: " + id);
     }
 
-    GatewayServices gs =
-                (GatewayServices) request.getServletContext().getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE);
-
     t.setName(id);
-    TopologyService ts = gs.getService(ServiceType.TOPOLOGY_SERVICE);
+    TopologyService ts = TopologyResourceSupport.getTopologyService(request);
 
-    GatewayConfig config =
-            (GatewayConfig) request.getServletContext().getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE);
-    if (config != null &&
-            config.getReadOnlyOverrideTopologyNames().contains(FilenameUtils.getBaseName(id))) {
+    if (TopologyResourceSupport.isReadOnlyTopology(request, id)) {
       log.disallowedOverwritingReadOnlyTopology(id);
       throw new WebApplicationException(
           status(Response.Status.FORBIDDEN)
@@ -193,13 +187,8 @@ public class TopologiesResource {
     }
 
     // Check for existing topology with the same name, to see if it had been generated
-    boolean existingGenerated = false;
-    for (org.apache.knox.gateway.topology.Topology existingTopology : ts.getTopologies()) {
-      if(existingTopology.getName().equals(id)) {
-        existingGenerated = existingTopology.isGenerated();
-        break;
-      }
-    }
+    org.apache.knox.gateway.topology.Topology existingTopology = TopologyResourceSupport.findTopology(ts, id);
+    boolean existingGenerated = existingTopology != null && existingTopology.isGenerated();
 
     // If a topology with the same ID exists, which had been generated, then DO NOT overwrite it because it will be
     // out of sync with the source descriptor. Otherwise, deploy the updated version.
@@ -218,20 +207,13 @@ public class TopologiesResource {
   @Path(SINGLE_TOPOLOGY_API_PATH)
   public Response deleteTopology(@PathParam("id") String id) {
     boolean deleted = false;
-    if(!"admin".equals(id)) {
-      GatewayServices services = (GatewayServices) request.getServletContext()
-          .getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE);
-
-      TopologyService ts = services.getService(ServiceType.TOPOLOGY_SERVICE);
-
-      for (org.apache.knox.gateway.topology.Topology t : ts.getTopologies()) {
-        if(t.getName().equals(id)) {
-          ts.deleteTopology(t);
-          deleted = true;
-        }
+    if (!TopologyResourceSupport.isReadOnlyTopology(request, id)) {
+      TopologyService ts = TopologyResourceSupport.getTopologyService(request);
+      org.apache.knox.gateway.topology.Topology topology = TopologyResourceSupport.findTopology(ts, id);
+      if (topology != null) {
+        ts.deleteTopology(topology);
+        deleted = true;
       }
-    }else{
-      deleted = false;
     }
     return ok().entity("{ \"deleted\" : " + deleted + " }").build();
   }
