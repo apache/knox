@@ -43,9 +43,10 @@ import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudience
  * Skipping the destination-service-name comparison when its trusted header cannot carry a service
  * name.
  *
- * <p>Every test configures both the namespace source and the server-name header, which the
- * tolerance requires, and uses a DNS-form {@code aud} so the namespace remains comparable while
- * the service name is what the tolerance affects.
+ * <p>Every test configures both the namespace source and the server-name header, the tolerance
+ * requiring both; what varies is whether a usable value arrives in the server-name header. The
+ * {@code aud} is DNS-form throughout, so the namespace stays comparable while the service name is
+ * the segment the tolerance affects.
  */
 public class K8sServerNameHeaderToleranceTest {
 
@@ -158,12 +159,11 @@ public class K8sServerNameHeaderToleranceTest {
     assertTrue(result.message(), result.message().contains("does not match the destination"));
   }
 
-  // ---- with the parameter off, nothing about an unusable header changes ----
-  //
-  // That an unusable server name rejects at all is K8sDestinationAudienceValidatorTest's, and
-  // predates this parameter. What is new is only that setting it false explicitly behaves the
-  // same as never setting it, so one test covers it.
-
+  /**
+   * That an unusable server name rejects at all predates this parameter and belongs to
+   * {@link K8sDestinationAudienceValidatorTest}; this covers only the part that does not, namely
+   * that setting the parameter false explicitly is the same as never setting it.
+   */
   @Test
   public void testSettingToleranceFalseRejectsExactlyAsLeavingItUnsetDoes() throws Exception {
     final Map<String, String> explicitlyOff = params(false);

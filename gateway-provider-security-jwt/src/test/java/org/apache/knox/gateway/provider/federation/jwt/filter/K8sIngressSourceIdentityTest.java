@@ -212,6 +212,17 @@ public class K8sIngressSourceIdentityTest {
   }
 
   // ---- destination comparison still runs for an exempted request ----
+  @Test
+  public void testATokenWithNoActClaimFromTheIngressIsStillMatchedOnDestination() throws Exception {
+    // The comparison the exemption skips never runs without an act claim, so this token reaches
+    // the destination match either way.
+    assertTrue(validate(params(true, INGRESS), INGRESS, nonDelegationToken(AUD)).isValid());
+    final AudienceValidationResult rejected =
+        validate(params(true, INGRESS), INGRESS, nonDelegationToken(OTHER_AUD));
+    assertFalse(rejected.isValid());
+    assertTrue(rejected.message(), rejected.message().contains("does not match the destination"));
+  }
+
 
   @Test
   public void testAnIngressSourceDoesNotSkipTheDestinationComparison() throws Exception {
@@ -237,17 +248,6 @@ public class K8sIngressSourceIdentityTest {
         validate(params(true, INGRESS), CALLER, token);
     assertFalse(result.isValid());
     assertTrue(result.message(), result.message().contains("not a JSON object"));
-  }
-
-  @Test
-  public void testATokenWithNoActClaimFromTheIngressIsStillMatchedOnDestination() throws Exception {
-    // The comparison the exemption skips never runs without an act claim, so this token reaches
-    // the destination match either way.
-    assertTrue(validate(params(true, INGRESS), INGRESS, nonDelegationToken(AUD)).isValid());
-    final AudienceValidationResult rejected =
-        validate(params(true, INGRESS), INGRESS, nonDelegationToken(OTHER_AUD));
-    assertFalse(rejected.isValid());
-    assertTrue(rejected.message(), rejected.message().contains("does not match the destination"));
   }
 
   @Test

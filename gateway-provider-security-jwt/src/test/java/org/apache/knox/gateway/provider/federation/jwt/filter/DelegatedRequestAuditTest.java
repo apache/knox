@@ -190,29 +190,41 @@ public class DelegatedRequestAuditTest {
   }
 
   @Test
-  public void testATokenWithoutActClaimWritesNoDelegatedRecordThroughTheFilter() throws Exception {
+  public void testAnAcceptedTokenWithoutActClaimIsAuditedButNotAsDelegated() throws Exception {
     assertTrue(present(token("https://" + DEST_SERVICE, expiresIn(60_000), null), true));
+
+    // Two records: the audience check, under the non-delegated event type, and the message-less
+    // authentication success. The audience record's own shape is the validator audit test's; what
+    // this proves is that the filter writes it for a token with no act claim, and writes no
+    // delegated record alongside it.
+    assertEquals(auditor.entries.toString(), 2, auditor.entries.size());
+    final RecordingAuditor.Entry check = auditor.entries.get(0);
+    assertEquals(Action.AUDIENCE_VALIDATION, check.action());
+    assertEquals(ActionOutcome.SUCCESS, check.outcome());
+    assertJtiMatchesSignatureDigest(check.message());
+    assertEquals("event_type=audience_check token_id= sub=alice aud=https://" + DEST_SERVICE
+        + AUDIENCE_DESTINATION_FIELDS, removeJti(check.message()));
+    final RecordingAuditor.Entry authentication = auditor.entries.get(1);
+    assertEquals(Action.AUTHENTICATION, authentication.action());
+    assertEquals(ActionOutcome.SUCCESS, authentication.outcome());
+    assertNull(authentication.message());
+  }
+
+  @Test
+  public void testARejectedTokenWithoutActClaimLeavesNoAuthenticationRecord() throws Exception {
+    // The audience failure leaves its check and nothing else, the rejection record being written
+    // for delegated tokens alone. The expired token leaves nothing at all, expiry being tested
+    // before the audience, so running both together is still unambiguous about which record is
+    // whose.
     assertFalse(present(token("https://other.platform.svc.cluster.local", expiresIn(60_000), null), true));
     assertFalse(present(token("https://" + DEST_SERVICE, expiresIn(-60_000), null), true));
 
-    // Exactly three records, which is what accounts for all three requests: the accepted one
-    // leaves an audience check and a message-less authentication success, the audience failure
-    // leaves only its check, and the expired one leaves nothing, expiry being tested first. The
-    // rejection record is written for delegated tokens alone, so neither failure has one. The
-    // shape of the audience records themselves belongs to the validator's own audit test.
-    assertEquals(auditor.entries.toString(), 3, auditor.entries.size());
-    assertEquals(2, auditor.entries.stream()
-        .filter(entry -> Action.AUDIENCE_VALIDATION.equals(entry.action())).count());
-    final List<RecordingAuditor.Entry> authentications = auditor.entries.stream()
-        .filter(entry -> Action.AUTHENTICATION.equals(entry.action())).collect(Collectors.toList());
-    assertEquals(auditor.entries.toString(), 1, authentications.size());
-    assertEquals(ActionOutcome.SUCCESS, authentications.get(0).outcome());
-    assertNull(authentications.get(0).message());
-    for (final RecordingAuditor.Entry entry : auditor.entries) {
-      final String message = String.valueOf(entry.message());
-      assertFalse(entry.toString(), message.contains("event_type=delegated_"));
-      assertFalse(entry.toString(), message.contains("act_chain="));
-    }
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry check = auditor.entries.get(0);
+    assertEquals(Action.AUDIENCE_VALIDATION, check.action());
+    assertEquals(ActionOutcome.FAILURE, check.outcome());
+    assertFalse(check.message(), check.message().contains("event_type=delegated_"));
+    assertFalse(check.message(), check.message().contains("act_chain="));
   }
 
   @Test

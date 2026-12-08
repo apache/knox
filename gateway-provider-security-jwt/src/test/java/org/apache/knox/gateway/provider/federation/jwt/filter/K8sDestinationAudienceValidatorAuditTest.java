@@ -122,10 +122,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
   }
 
   /** The whole record, with the digest checked separately and then dropped. */
-  private void assertMessage(final String expected) {
-    assertEquals(1, auditor.entries.size());
-    assertJtiMatchesSignatureDigest(auditor.entries.get(0).message());
-    assertEquals(expected, removeJti(auditor.entries.get(0).message()));
+  private static void assertMessage(final RecordingAuditor.Entry entry, final String expected) {
+    assertJtiMatchesSignatureDigest(entry.message());
+    assertEquals(expected, removeJti(entry.message()));
   }
 
   private static Map<String, String> serverNameHeader(final String value) {
@@ -134,12 +133,12 @@ public class K8sDestinationAudienceValidatorAuditTest {
     return headers;
   }
 
-  // ---- the record on each outcome, asserted whole, for both token kinds ----
-  //
-  // The record's shape is a function of the token kind, the outcome, and which headers are
-  // configured -- not of which check failed, since every failure differs only in detail. These
-  // four plus the configured-header section below are therefore the whole matrix; asserting each
-  // message in full is what pins the absence of a field as well as its presence.
+  // The record's shape depends on three things: the token kind, the outcome, and which headers
+  // are configured. The tests vary one axis at a time -- first kind by outcome, then header
+  // configuration -- and each asserts the whole message, which pins absent fields as well as
+  // present ones.
+
+  // ---- token kind by outcome ----
 
   @Test
   public void testAcceptedDelegatedTokenIsAudited() throws Exception {
@@ -149,13 +148,14 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertTrue(serverNameValidator().validate(request, token, null).isValid());
 
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(Action.AUDIENCE_VALIDATION, entry.action());
     // the source URL without its query string
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.SUCCESS, entry.outcome());
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
     assertEquals(new JwtRequestAuditing.Destination(DEST_SERVICE, null, REQUEST_URI),
@@ -171,8 +171,10 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final AudienceValidationResult result = serverNameValidator().validate(request, token, null);
     assertFalse(result.isValid());
 
-    assertEquals(ActionOutcome.FAILURE, auditor.entries.get(0).outcome());
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertEquals(ActionOutcome.FAILURE, entry.outcome());
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine"
         + " aud=https://other-service.platform.svc.cluster.local dest_service=" + DEST_SERVICE
         + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()));
@@ -185,9 +187,13 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertTrue(serverNameValidator()
         .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
-    assertEquals(ActionOutcome.SUCCESS, auditor.entries.get(0).outcome());
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertEquals(ActionOutcome.SUCCESS, entry.outcome());
+    // The inbound path is the resource name for this token kind too, not a message field.
+    assertEquals(SOURCE_URI, entry.resourceName());
     // No act_chain: such a token carries no actor, so the field is omitted rather than empty.
-    assertMessage("event_type=audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=audience_check token_id= sub=alice"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
 
@@ -199,13 +205,16 @@ public class K8sDestinationAudienceValidatorAuditTest {
         .validate(request(serverNameHeader(DEST_SERVICE)), token, null);
     assertFalse(result.isValid());
 
-    assertEquals(ActionOutcome.FAILURE, auditor.entries.get(0).outcome());
-    assertMessage("event_type=audience_check token_id= sub=alice"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertEquals(ActionOutcome.FAILURE, entry.outcome());
+    assertEquals(SOURCE_URI, entry.resourceName());
+    assertMessage(entry, "event_type=audience_check token_id= sub=alice"
         + " aud=https://other-service.platform.svc.cluster.local dest_service=" + DEST_SERVICE
         + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()));
   }
 
-  // ---- a request-context field is written when its header is configured, whatever arrived ----
+  // ---- header configuration ----
 
   @Test
   public void testEveryConfiguredHeaderIsRecordedWithTheValueThatWasCompared() throws Exception {
@@ -222,7 +231,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
         + " dest_spiffe_id=spiffe://td/ns/platform/sa/dest dest_path=/api/v1/secrets"
         + " source_spiffe_id=spiffe://td/ns/callers/sa/caller");
@@ -243,7 +254,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     // The SPIFFE-id and source headers are configured and absent, so each is written empty rather
     // than omitted; the path's query string is dropped since it can carry credentials.
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
         + " dest_spiffe_id= dest_path=/api/v1/secrets source_spiffe_id="
         + " reason=audience_invalid "
@@ -260,7 +273,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     // Only the server-name header is configured, so no dest_spiffe_id, dest_path, dest_url or
     // source_spiffe_id field exists at all -- the whole-message assertion is what proves it.
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
 
@@ -277,7 +292,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE
         + " dest_path=/api/../v1");
   }
@@ -295,7 +312,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final AudienceValidationResult result = validator(params).validate(request(headers), token, null);
     assertFalse(result.isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1 dest_service=" + DEST_SERVICE
         + " dest_path=/api/../v1 reason=audience_invalid "
         + JwtRequestAuditing.field("detail", result.message()));
@@ -313,7 +332,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
         + " dest_path=/api/v1/secrets dest_url=https://gateway.example.com/api/v1/secrets");
   }
@@ -331,7 +352,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertTrue(serverNameValidator()
         .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=svc-c<-svc-b<-svc-a aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
   }
@@ -344,7 +367,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
         .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
     // The claim exists, so act_chain is written and empty, and the raw value is recoverable.
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain="
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain="
         + " act_unreadable=not-a-chain aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
   }
@@ -370,7 +395,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=system:serviceaccount:platform:someone-else"
         + " aud=https://secret-service.platform dest_service=10.42.0.17"
         + " dest_spiffe_id=spiffe://td/ns/platform/sa/dest source_spiffe_id=" + ingress
@@ -386,7 +413,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     serverNameValidator().validate(request, token, null);
 
-    assertEquals(1, auditor.entries.size());
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final String message = auditor.entries.get(0).message();
     assertTrue(message, message.contains(" sub=alice?result=accepted "));
     assertTrue(message, message.contains(" act_chain=svc-a?x "));
@@ -417,6 +444,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
   /** The value recorded for one field, unquoted. */
   private String auditedField(final String name) {
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final String message = auditor.entries.get(0).message();
     final int start = message.indexOf(' ' + name + '=') + name.length() + 2;
     assertTrue(message, start > name.length() + 1);
@@ -435,6 +463,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     serverNameValidator().validate(request(serverNameHeader(DEST_SERVICE)), token, null);
 
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(SOURCE_URI, entry.resourceName());
     assertFalse(entry.message(), entry.message().contains(" path="));
@@ -448,7 +477,9 @@ public class K8sDestinationAudienceValidatorAuditTest {
         serverNameValidator().validate(request(serverNameHeader("10.42.0.17")), token, null);
     assertFalse(result.isValid());
 
-    assertMessage("event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + " dest_service=10.42.0.17 reason=audience_invalid "
         + JwtRequestAuditing.field("detail", result.message()));
   }
