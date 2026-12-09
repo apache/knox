@@ -89,19 +89,6 @@ public class JwtRequestAuditingTest {
   }
 
   @Test
-  public void testDestinationFieldsAreThoseTheAudienceCheckRecorded() {
-    final HttpServletRequest mock = EasyMock.createNiceMock(HttpServletRequest.class);
-    EasyMock.replay(mock);
-    final HttpServletRequest request = K8sAudienceTestSupport.withAttributes(mock);
-    assertEquals("", JwtRequestAuditing.destinationFields(request));
-
-    request.setAttribute(JwtRequestAuditing.DESTINATION_ATTRIBUTE,
-        new JwtRequestAuditing.Destination("svc.ns.svc.cluster.local", null, "/a b"));
-    assertEquals(" dest_service=svc.ns.svc.cluster.local path=\"/a b\"",
-        JwtRequestAuditing.destinationFields(request));
-  }
-
-  @Test
   public void testRejectionOfTokenWithoutActClaimIsNotAudited() {
     final HttpServletRequest request = EasyMock.createNiceMock(HttpServletRequest.class);
     EasyMock.replay(request);

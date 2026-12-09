@@ -158,8 +158,6 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
-    assertEquals(new JwtRequestAuditing.Destination(DEST_SERVICE, null, REQUEST_URI),
-        request.getAttribute(JwtRequestAuditing.DESTINATION_ATTRIBUTE));
   }
 
   @Test
@@ -190,9 +188,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(ActionOutcome.SUCCESS, entry.outcome());
-    // The inbound path is the resource name for this token kind too, not a message field.
     assertEquals(SOURCE_URI, entry.resourceName());
-    // No act_chain: such a token carries no actor, so the field is omitted rather than empty.
     assertMessage(entry, "event_type=audience_check token_id= sub=alice"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
@@ -252,8 +248,6 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     validator(params).validate(request(headers), token, null);
 
-    // The SPIFFE-id and source headers are configured and absent, so each is written empty rather
-    // than omitted; the path's query string is dropped since it can carry credentials.
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
@@ -271,8 +265,6 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertTrue(serverNameValidator()
         .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
-    // Only the server-name header is configured, so no dest_spiffe_id, dest_path, dest_url or
-    // source_spiffe_id field exists at all -- the whole-message assertion is what proves it.
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
@@ -286,8 +278,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
     params.put(K8sDestinationAudienceValidator.PATH_HEADER_PARAM, PATH_HEADER);
     final Map<String, String> headers = serverNameHeader(DEST_SERVICE);
     headers.put(PATH_HEADER, "/api/../v1");
-    // A wildcard aud entry, so the path is never compared and its unusable value cannot fail the
-    // request; the record still shows what arrived.
+    // A wildcard aud entry, so the path is never compared and cannot fail the request.
     final JWT token = token("alice", actorChain("svc-a"), "https://" + DEST_SERVICE);
 
     assertTrue(validator(params).validate(request(headers), token, null).isValid());
@@ -339,9 +330,6 @@ public class K8sDestinationAudienceValidatorAuditTest {
         + " dest_path=/api/v1/secrets dest_url=https://gateway.example.com/api/v1/secrets");
   }
 
-  // dest_url's absence when the path is a bare path is covered by every other test here, each of
-  // which asserts the whole message with path.header.from.url left at its default.
-
   // ---- the token's own fields ----
 
   @Test
@@ -366,7 +354,6 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertTrue(serverNameValidator()
         .validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
 
-    // The claim exists, so act_chain is written and empty, and the raw value is recoverable.
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain="

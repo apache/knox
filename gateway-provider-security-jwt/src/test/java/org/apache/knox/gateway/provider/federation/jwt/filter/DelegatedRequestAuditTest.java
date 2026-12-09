@@ -72,10 +72,7 @@ public class DelegatedRequestAuditTest {
   private static final String REQUEST_URI = "/gateway/console/auth/api/v1/extauthz/api/v1/secrets";
   private static final String SOURCE_URI = "https://localhost:8443" + REQUEST_URI;
   private static final String ACTOR = "spiffe://td/ns/engines/sa/engine";
-  // The authentication records carry the destination identity and the inbound path. The audience
-  // record carries the identity and, when a path header is configured, the trusted path instead;
-  // this topology configures none, so it carries only the identity.
-  private static final String DESTINATION_FIELDS = " dest_service=" + DEST_SERVICE + " path=" + REQUEST_URI;
+  // This topology configures no path header, so the audience record carries no dest_path.
   private static final String AUDIENCE_DESTINATION_FIELDS = " dest_service=" + DEST_SERVICE;
 
   /**
@@ -156,7 +153,7 @@ public class DelegatedRequestAuditTest {
     assertEquals(SOURCE_URI + "?page=2", authentication.resourceName());
     assertEquals(ResourceType.URI, authentication.resourceType());
     assertEquals(ActionOutcome.SUCCESS, authentication.outcome());
-    assertEquals("act_chain=" + ACTOR + DESTINATION_FIELDS, authentication.message());
+    assertEquals("act_chain=" + ACTOR, authentication.message());
   }
 
   @Test
@@ -166,7 +163,7 @@ public class DelegatedRequestAuditTest {
     assertEquals(2, auditor.entries.size());
     assertEquals(Action.AUDIENCE_VALIDATION, auditor.entries.get(0).action());
     assertEquals(ActionOutcome.FAILURE, auditor.entries.get(0).outcome());
-    assertRejected(auditor.entries.get(1), DESTINATION_FIELDS + " reason=audience_invalid detail=");
+    assertRejected(auditor.entries.get(1), " reason=audience_invalid detail=");
   }
 
   @Test
@@ -176,7 +173,7 @@ public class DelegatedRequestAuditTest {
     assertEquals(2, auditor.entries.size());
     assertEquals(Action.AUDIENCE_VALIDATION, auditor.entries.get(0).action());
     assertEquals(ActionOutcome.SUCCESS, auditor.entries.get(0).outcome());
-    assertRejected(auditor.entries.get(1), DESTINATION_FIELDS + " reason=signature_invalid");
+    assertRejected(auditor.entries.get(1), " reason=signature_invalid");
     assertTrue(auditor.entries.get(1).message().endsWith(" reason=signature_invalid"));
   }
 
@@ -185,8 +182,7 @@ public class DelegatedRequestAuditTest {
     assertFalse(present(delegatedToken("https://" + DEST_SERVICE, expiresIn(-60_000)), true));
 
     assertEquals(1, auditor.entries.size());
-    // no audience check ran, so only the request path is known
-    assertRejected(auditor.entries.get(0), " path=" + REQUEST_URI + " reason=token_expired");
+    assertRejected(auditor.entries.get(0), " reason=token_expired");
   }
 
   @Test

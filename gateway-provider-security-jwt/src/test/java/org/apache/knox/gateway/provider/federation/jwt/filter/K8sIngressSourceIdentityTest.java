@@ -191,8 +191,7 @@ public class K8sIngressSourceIdentityTest {
         mismatchingActorToken(AUD)).isValid());
   }
 
-  // The exemption reads the source identity, so a header carrying nothing usable fails the
-  // request on that alone and is never mistaken for the ingress. Three ways it can be unusable:
+  // Three ways the source header's value can be unusable; each fails the request on that alone.
 
   @Test
   public void testAnAbsentSourceHeaderValueIsUnusableAndFailsTheRequest() throws Exception {
@@ -214,8 +213,7 @@ public class K8sIngressSourceIdentityTest {
   // ---- destination comparison still runs for an exempted request ----
   @Test
   public void testATokenWithNoActClaimFromTheIngressIsStillMatchedOnDestination() throws Exception {
-    // The comparison the exemption skips never runs without an act claim, so this token reaches
-    // the destination match either way.
+    // Without an act claim the skipped comparison never runs, so the exemption changes nothing.
     assertTrue(validate(params(true, INGRESS), INGRESS, nonDelegationToken(AUD)).isValid());
     final AudienceValidationResult rejected =
         validate(params(true, INGRESS), INGRESS, nonDelegationToken(OTHER_AUD));

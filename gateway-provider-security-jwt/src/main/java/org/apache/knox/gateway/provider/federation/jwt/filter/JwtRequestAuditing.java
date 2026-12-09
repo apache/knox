@@ -54,8 +54,6 @@ import org.apache.knox.gateway.util.Tokens;
  */
 final class JwtRequestAuditing {
 
-  static final String DESTINATION_ATTRIBUTE = JwtRequestAuditing.class.getName() + ".destination";
-
   static final int MAX_VALUE_LENGTH = 512;
 
   // Non-final to allow test injection of a mock Auditor.
@@ -64,13 +62,6 @@ final class JwtRequestAuditing {
           AuditConstants.KNOX_SERVICE_NAME, AuditConstants.KNOX_COMPONENT_NAME);
 
   private JwtRequestAuditing() {
-  }
-
-  /**
-   * Raw destination header values: {@code ""} if the header is configured but absent, {@code null}
-   * if it is not configured.
-   */
-  record Destination(String service, String spiffeId, String path) {
   }
 
   /**
@@ -87,6 +78,8 @@ final class JwtRequestAuditing {
     static final String SKIPPED_DEST_SERVICE_NAME = "dest_service_name";
     static final String SKIPPED_ACT_SUB_SOURCE_MATCH = "act_sub_source_match";
 
+    String destService;
+    String destSpiffeId;
     String destPath;
     String destUrl;
     String sourceSpiffeId;
@@ -97,12 +90,13 @@ final class JwtRequestAuditing {
     return token != null && token.getClaimAsObject(JWTToken.ACT_CLAIM) != null;
   }
 
-  static void audienceChecked(final HttpServletRequest request, final JWT token, final Destination destination,
+  static void audienceChecked(final HttpServletRequest request, final JWT token,
       final AudienceCheck check, final AudienceValidationResult result) {
     final StringBuilder message =
         commonFields(isDelegated(token) ? "delegated_audience_check" : "audience_check", token);
     appendTokenAudience(message, token);
-    appendDestinationIdentity(message, destination);
+    appendIfPresent(message, "dest_service", check.destService);
+    appendIfPresent(message, "dest_spiffe_id", check.destSpiffeId);
     appendIfPresent(message, "dest_path", check.destPath);
     appendIfPresent(message, "dest_url", check.destUrl);
     appendIfPresent(message, "source_spiffe_id", check.sourceSpiffeId);
@@ -116,32 +110,14 @@ final class JwtRequestAuditing {
         result.isValid() ? ActionOutcome.SUCCESS : ActionOutcome.FAILURE, message.toString());
   }
 
-  /** Keeps {@code destination} for a later rejection record on the same request. */
-  static void recordDestination(final HttpServletRequest request, final Destination destination) {
-    request.setAttribute(DESTINATION_ATTRIBUTE, destination);
-  }
-
   static void rejected(final HttpServletRequest request, final JWT token, final String reason, final String detail) {
     if (!isDelegated(token)) {
       return;
     }
     final StringBuilder message = commonFields("delegated_request_rejected", token);
-    final Destination destination = recordedDestination(request);
-    appendDestination(message, destination != null ? destination
-        : new Destination(null, null, request.getRequestURI()));
     appendReason(message, reason, detail);
     auditor.audit(Action.AUTHENTICATION, resourceName(request), ResourceType.URI, ActionOutcome.FAILURE,
         message.toString());
-  }
-
-  static String destinationFields(final HttpServletRequest request) {
-    final Destination destination = recordedDestination(request);
-    if (destination == null) {
-      return "";
-    }
-    final StringBuilder fields = new StringBuilder();
-    appendDestination(fields, destination);
-    return fields.toString();
   }
 
   static String field(final String name, final String value) {
@@ -231,20 +207,6 @@ final class JwtRequestAuditing {
     return hex.toString();
   }
 
-  /**
-   * The destination of an authentication record: the identity fields, then the inbound path. Only
-   * the audience record separates the trusted path from the inbound one, so only it omits this.
-   */
-  private static void appendDestination(final StringBuilder message, final Destination destination) {
-    appendDestinationIdentity(message, destination);
-    message.append(' ').append(field("path", destination.path()));
-  }
-
-  private static void appendDestinationIdentity(final StringBuilder message, final Destination destination) {
-    appendIfPresent(message, "dest_service", destination.service());
-    appendIfPresent(message, "dest_spiffe_id", destination.spiffeId());
-  }
-
   private static void appendIfPresent(final StringBuilder message, final String name, final String value) {
     if (value != null) {
       message.append(' ').append(field(name, value));
@@ -256,11 +218,6 @@ final class JwtRequestAuditing {
     if (detail != null) {
       message.append(' ').append(field("detail", detail));
     }
-  }
-
-  private static Destination recordedDestination(final HttpServletRequest request) {
-    final Object destination = request.getAttribute(DESTINATION_ATTRIBUTE);
-    return destination instanceof Destination recorded ? recorded : null;
   }
 
   // The query string is dropped as it may carry credentials.

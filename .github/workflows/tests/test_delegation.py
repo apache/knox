@@ -260,10 +260,7 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
         self.assertEqual(authentication.outcome, "success", authentication.line)
         self.assertEqual(authentication.user, TOM_USER, authentication.line)
         self.assertEqual(authentication.request_id, check.request_id, authentication.line)
-        self.assertEqual(
-            authentication.fields,
-            {"act_chain": act_chain, "dest_service": DESTINATION_SERVICE, "path": DESTINATION_PATH},
-            authentication.line)
+        self.assertEqual(authentication.fields, {"act_chain": act_chain}, authentication.line)
         assert_token_not_in_audit_log(self, token)
 
     def test_ac2_user_policy_delegation_succeeds(self):
@@ -450,8 +447,6 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
             "token_jti": check.fields.get("token_jti"),
             "sub": TOM_USER,
             "act_chain": ACTOR_USER,
-            "dest_service": OTHER_DESTINATION_SERVICE,
-            "path": DESTINATION_PATH,
             "reason": "audience_invalid",
             "detail": check.fields.get("detail"),
         }, rejection.line)

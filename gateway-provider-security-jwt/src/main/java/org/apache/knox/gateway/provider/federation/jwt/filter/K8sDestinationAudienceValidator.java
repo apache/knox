@@ -487,9 +487,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     final RequestDestination destination = new RequestDestination(request);
     final JwtRequestAuditing.AudienceCheck check = destination.auditedCheck();
     final AudienceValidationResult result = evaluate(token, configuredAudiences, check, destination);
-    final JwtRequestAuditing.Destination audited = destination.auditedDestination();
-    JwtRequestAuditing.recordDestination(request, audited);
-    JwtRequestAuditing.audienceChecked(request, token, audited, check, result);
+    JwtRequestAuditing.audienceChecked(request, token, check, result);
     return result;
   }
 
@@ -859,7 +857,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     private final String rawServerName;
     private final String rawPath;
     private final String rawSourceSpiffeId;
-    private final String requestUri;
 
     RequestDestination(final HttpServletRequest request) {
       spiffeIdNamespace =
@@ -871,7 +868,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       rawServerName = configuredHeaderValue(request, serverNameHeader);
       rawPath = JwtRequestAuditing.withoutQuery(configuredHeaderValue(request, pathHeader));
       rawSourceSpiffeId = configuredHeaderValue(request, sourceSpiffeIdHeader);
-      requestUri = request.getRequestURI();
     }
 
     boolean destinationSpiffeIdUnusable() {
@@ -946,6 +942,8 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
      */
     JwtRequestAuditing.AudienceCheck auditedCheck() {
       final JwtRequestAuditing.AudienceCheck check = new JwtRequestAuditing.AudienceCheck();
+      check.destService = rawServerName;
+      check.destSpiffeId = rawDestinationSpiffeId;
       check.sourceSpiffeId = rawSourceSpiffeId;
       if (pathHeader != null) {
         check.destPath = checkedPath.orElse(rawPath);
@@ -956,15 +954,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       return check;
     }
 
-    /**
-     * The destination for the audit trail. The server name and SPIFFE id are raw, so a value that
-     * failed to parse is still recorded as the caller sent it. With no path header configured the
-     * path is no part of the check, so the request URI is recorded as context instead.
-     */
-    JwtRequestAuditing.Destination auditedDestination() {
-      return new JwtRequestAuditing.Destination(rawServerName, rawDestinationSpiffeId,
-          pathHeader == null ? requestUri : checkedPath.orElse(rawPath));
-    }
   }
 
   private record ClusterDomain(String host, int port) {

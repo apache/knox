@@ -144,15 +144,11 @@ public class K8sServerNameHeaderToleranceTest {
 
   @Test
   public void testASkippedHeaderIsNoSourceOfANamespaceAndSoCannotDisagree() throws Exception {
-    // The skipped header would have supplied a second namespace. It supplies none, so the
-    // two-source agreement check has nothing to compare and cannot reject on it.
     assertTrue(validate(params(true), headers("10.42.0.17"), AUD_MATCHING_SERVICE).isValid());
   }
 
   @Test
   public void testAUsableHeaderStillHasItsServiceNameComparedWhenToleranceIsOn() throws Exception {
-    // The tolerance skips only an unusable value. This one parses, so the service name it carries
-    // is compared as it always was, and an aud naming a different service is rejected.
     final AudienceValidationResult result =
         validate(params(true), headers(DEST_FQDN), AUD_OTHER_SERVICE);
     assertFalse(result.isValid());

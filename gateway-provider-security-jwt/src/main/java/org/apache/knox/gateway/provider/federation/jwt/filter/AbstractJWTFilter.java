@@ -466,7 +466,7 @@ public abstract class AbstractJWTFilter implements Filter {
           auditor.audit( Action.AUTHENTICATION , sourceUri, ResourceType.URI, ActionOutcome.SUCCESS );
         } else {
           auditor.audit( Action.AUTHENTICATION , sourceUri, ResourceType.URI, ActionOutcome.SUCCESS,
-              JwtRequestAuditing.field("act_chain", actorChain) + JwtRequestAuditing.destinationFields(request) );
+              JwtRequestAuditing.field("act_chain", actorChain) );
         }
       }
     }
