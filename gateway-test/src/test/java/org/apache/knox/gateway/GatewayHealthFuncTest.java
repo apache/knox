@@ -181,9 +181,10 @@ public class GatewayHealthFuncTest {
         .header("Accept", MediaType.TEXT_PLAIN)
         .then()
         .statusCode(HttpStatus.SC_OK)
-        .contentType(MediaType.TEXT_PLAIN)
+        .header("Content-Type", "text/plain;charset=iso-8859-1")
+        .header("Cache-Control", "must-revalidate,no-cache,no-store")
         .when().get(serviceUrl).asString();
-    Assert.assertEquals("OK", body.trim());
+    Assert.assertEquals("OK" + System.lineSeparator(), body);
     TestUtils.LOG_EXIT();
   }
 

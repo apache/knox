@@ -95,6 +95,21 @@ class TestKnoxHealth(unittest.TestCase):
         content_type = response.headers.get("Content-Type", "")
         self.assertIn("text/plain", content_type)
 
+    def test_topology_status_deployed(self):
+        """Per-topology gateway-status returns 200 OK for a deployed topology."""
+        url = self.base_url + "gateway/health/v1/gateway-status/health"
+        response = knox_get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.text.strip(), "OK")
+        self.assertIn("text/plain", response.headers.get("Content-Type", ""))
+
+    def test_topology_status_unknown_is_pending(self):
+        """Per-topology gateway-status returns 503 PENDING for an unknown topology."""
+        url = self.base_url + "gateway/health/v1/gateway-status/does-not-exist"
+        response = knox_get(url)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.text.strip(), "PENDING")
+
 
 if __name__ == '__main__':
     unittest.main()
