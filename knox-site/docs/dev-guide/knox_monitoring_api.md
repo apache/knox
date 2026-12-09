@@ -307,6 +307,24 @@ Sample response
 OK
 ```
 
+##### /gateway-status/{topology}
+This end-point reports the deployment status of a single topology in plain text, which makes it suitable for load balancer or monitoring probes of a specific topology. It is read-only and never includes failure details; consult the gateway log for the cause of a failed deployment.
+
+| Status | Body | Meaning |
+|---|---|---|
+| 200 | `OK` | The topology is deployed |
+| 503 | `PENDING` | The topology is not deployed yet or does not exist |
+| 503 | `FAILED` | The last deployment attempt failed |
+| 400 | `Invalid topology name` | The name contains characters other than letters, digits, `.`, `_` or `-` |
+
+```
+$ curl -i -k -u guest:guest-password -X GET 'https://localhost:8443/gateway/health/v1/gateway-status/sandbox'
+HTTP/1.1 200 OK
+Content-Type: text/plain
+
+OK
+```
+
 ##### /metrics
 This end-point returns all Knox metrics grouped by individual call type. For example, timer metrics for all *webhdfs* calls are aggregated into one set of metrics and then returned in a separate JSON element. This end-point also supports an option (*/metrics?pretty=true*) to pretty print the metrics output.
 
