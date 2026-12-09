@@ -144,7 +144,7 @@ public class DelegatedRequestAuditTest {
     assertEquals(Action.AUDIENCE_VALIDATION, check.action());
     assertEquals(ActionOutcome.SUCCESS, check.outcome());
     assertJtiMatchesSignatureDigest(check.message());
-    assertEquals("event_type=delegated_audience_check token_id= sub=alice act_chain="
+    assertEquals("event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain="
         + ACTOR + " aud=https://" + DEST_SERVICE + AUDIENCE_DESTINATION_FIELDS,
         removeJti(check.message()));
 
@@ -198,7 +198,7 @@ public class DelegatedRequestAuditTest {
     assertEquals(Action.AUDIENCE_VALIDATION, check.action());
     assertEquals(ActionOutcome.SUCCESS, check.outcome());
     assertJtiMatchesSignatureDigest(check.message());
-    assertEquals("event_type=audience_check token_id= sub=alice aud=https://" + DEST_SERVICE
+    assertEquals("event_type=audience_check aud_validation_rule=k8s_service token_id= sub=alice aud=https://" + DEST_SERVICE
         + AUDIENCE_DESTINATION_FIELDS, removeJti(check.message()));
     final RecordingAuditor.Entry authentication = auditor.entries.get(1);
     assertEquals(Action.AUTHENTICATION, authentication.action());

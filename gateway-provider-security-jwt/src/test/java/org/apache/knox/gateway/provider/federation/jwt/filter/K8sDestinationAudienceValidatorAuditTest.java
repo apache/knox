@@ -155,7 +155,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertEquals(SOURCE_URI, entry.resourceName());
     assertEquals(ResourceType.URI, entry.resourceType());
     assertEquals(ActionOutcome.SUCCESS, entry.outcome());
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
   }
@@ -172,7 +172,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(ActionOutcome.FAILURE, entry.outcome());
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice"
         + " act_chain=spiffe://td/ns/engines/sa/engine"
         + " aud=https://other-service.platform.svc.cluster.local dest_service=" + DEST_SERVICE
         + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()));
@@ -189,7 +189,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(ActionOutcome.SUCCESS, entry.outcome());
     assertEquals(SOURCE_URI, entry.resourceName());
-    assertMessage(entry, "event_type=audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=audience_check aud_validation_rule=k8s_service token_id= sub=alice"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
 
@@ -205,9 +205,26 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
     assertEquals(ActionOutcome.FAILURE, entry.outcome());
     assertEquals(SOURCE_URI, entry.resourceName());
-    assertMessage(entry, "event_type=audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=audience_check aud_validation_rule=k8s_service token_id= sub=alice"
         + " aud=https://other-service.platform.svc.cluster.local dest_service=" + DEST_SERVICE
         + " reason=audience_invalid " + JwtRequestAuditing.field("detail", result.message()));
+  }
+
+  @Test
+  public void testTheConfiguredAudienceListIsRecordedAsTheRuleThatDecided() throws Exception {
+    final Map<String, String> params = new HashMap<>();
+    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
+    params.put(K8sDestinationAudienceValidator.VALIDATE_AUDIENCES_WITHOUT_ACT_CLAIM_PARAM, "false");
+    final JWT token = token("alice", null, "https://" + DEST_SERVICE);
+
+    // No act claim and the parameter off, so the fixed list decides and the destination is never
+    // consulted. dest_service is still recorded, and the rule is what says it did not decide.
+    assertTrue(validator(params).validate(request(serverNameHeader(DEST_SERVICE)), token, null).isValid());
+
+    assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
+    final RecordingAuditor.Entry entry = auditor.entries.get(0);
+    assertMessage(entry, "event_type=audience_check aud_validation_rule=configured_audiences"
+        + " token_id= sub=alice aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
 
   // ---- header configuration ----
@@ -229,7 +246,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
         + " dest_spiffe_id=spiffe://td/ns/platform/sa/dest dest_path=/api/v1/secrets"
         + " source_spiffe_id=spiffe://td/ns/callers/sa/caller");
@@ -250,7 +267,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
         + " dest_spiffe_id= dest_path=/api/v1/secrets source_spiffe_id="
         + " reason=audience_invalid "
@@ -267,7 +284,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE);
   }
 
@@ -285,7 +302,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + " dest_service=" + DEST_SERVICE
         + " dest_path=/api/../v1");
   }
@@ -305,7 +322,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1 dest_service=" + DEST_SERVICE
         + " dest_path=/api/../v1 reason=audience_invalid "
         + JwtRequestAuditing.field("detail", result.message()));
@@ -325,7 +342,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + "/api/v1/secrets dest_service=" + DEST_SERVICE
         + " dest_path=/api/v1/secrets dest_url=https://gateway.example.com/api/v1/secrets");
   }
@@ -342,7 +359,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice"
         + " act_chain=svc-c<-svc-b<-svc-a aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
   }
@@ -356,7 +373,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain="
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain="
         + " act_unreadable=not-a-chain aud=https://" + DEST_SERVICE
         + " dest_service=" + DEST_SERVICE);
   }
@@ -384,7 +401,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice"
         + " act_chain=system:serviceaccount:platform:someone-else"
         + " aud=https://secret-service.platform dest_service=10.42.0.17"
         + " dest_spiffe_id=spiffe://td/ns/platform/sa/dest source_spiffe_id=" + ingress
@@ -466,7 +483,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
 
     assertEquals(auditor.entries.toString(), 1, auditor.entries.size());
     final RecordingAuditor.Entry entry = auditor.entries.get(0);
-    assertMessage(entry, "event_type=delegated_audience_check token_id= sub=alice act_chain=svc-a"
+    assertMessage(entry, "event_type=delegated_audience_check aud_validation_rule=k8s_service token_id= sub=alice act_chain=svc-a"
         + " aud=https://" + DEST_SERVICE + " dest_service=10.42.0.17 reason=audience_invalid "
         + JwtRequestAuditing.field("detail", result.message()));
   }

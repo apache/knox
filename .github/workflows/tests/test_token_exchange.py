@@ -352,6 +352,10 @@ class TestTokenExchange(unittest.TestCase):  # pylint: disable=too-many-instance
         self.assertEqual(len(checks), 1, records)
         self.assertEqual(checks[0].outcome, "success", checks[0].line)
         self.assertEqual(checks[0].fields.get("event_type"), "audience_check", checks[0].line)
+        # This topology sets validate.audiences.without.act.claim false, so the fixed list decides
+        # for a token with no act claim and the audited rule says so.
+        self.assertEqual(checks[0].fields.get("aud_validation_rule"), "configured_audiences",
+                         checks[0].line)
         self.assertNotIn("act_chain", checks[0].fields, checks[0].line)
         authentications = records_with_action(records, "authentication")
         self.assertEqual([(record.outcome, record.message) for record in authentications],

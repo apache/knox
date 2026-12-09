@@ -230,6 +230,7 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
         check = checks[0]
         fields = check.fields
         self.assertEqual(fields.get("event_type"), "delegated_audience_check", check.line)
+        self.assertEqual(fields.get("aud_validation_rule"), "k8s_service", check.line)
         self.assertEqual(fields.get("token_id"),
                          get_token_id_display_text(get_token_claim(token, "knox.id")), check.line)
         # Knox mints no jti, so this falls back to a digest of the signature.

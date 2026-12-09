@@ -78,6 +78,11 @@ final class JwtRequestAuditing {
     static final String SKIPPED_DEST_SERVICE_NAME = "dest_service_name";
     static final String SKIPPED_ACT_SUB_SOURCE_MATCH = "act_sub_source_match";
 
+    /** Which rule decided, for the aud_validation_rule field. */
+    static final String RULE_K8S_SERVICE = "k8s_service";
+    static final String RULE_CONFIGURED_AUDIENCES = "configured_audiences";
+
+    String rule;
     String destService;
     String destSpiffeId;
     String destPath;
@@ -92,8 +97,8 @@ final class JwtRequestAuditing {
 
   static void audienceChecked(final HttpServletRequest request, final JWT token,
       final AudienceCheck check, final AudienceValidationResult result) {
-    final StringBuilder message =
-        commonFields(isDelegated(token) ? "delegated_audience_check" : "audience_check", token);
+    final StringBuilder message = commonFields(
+        isDelegated(token) ? "delegated_audience_check" : "audience_check", check.rule, token);
     appendTokenAudience(message, token);
     appendIfPresent(message, "dest_service", check.destService);
     appendIfPresent(message, "dest_spiffe_id", check.destSpiffeId);
@@ -158,10 +163,21 @@ final class JwtRequestAuditing {
     return '"' + value.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
   }
 
-  /** Both identifiers on every record, so any row joins to other rows by whichever one is set. */
   private static StringBuilder commonFields(final String eventType, final JWT token) {
+    return commonFields(eventType, null, token);
+  }
+
+  /**
+   * Both identifiers on every record, so any row joins to other rows by whichever one is set.
+   * {@code audValidationRule} is written only for the audience record: the authentication records
+   * are written for reasons that never ran an audience check, so no rule decided them.
+   */
+  private static StringBuilder commonFields(final String eventType, final String audValidationRule,
+      final JWT token) {
     final StringBuilder message = new StringBuilder();
-    message.append("event_type=").append(eventType).append(' ')
+    message.append("event_type=").append(eventType);
+    appendIfPresent(message, "aud_validation_rule", audValidationRule);
+    message.append(' ')
         .append(field("token_id", Tokens.getTokenIDDisplayText(TokenUtils.getTokenId(token))));
     message.append(' ').append(field("token_jti", tokenJti(token)));
     message.append(' ').append(field("sub", token.getSubject()));

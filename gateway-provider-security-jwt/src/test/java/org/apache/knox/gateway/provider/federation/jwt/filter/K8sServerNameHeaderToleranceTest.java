@@ -37,6 +37,7 @@ import org.junit.Test;
 
 import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.delegationToken;
 import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.filterConfig;
+import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.nonDelegationToken;
 import static org.apache.knox.gateway.provider.federation.jwt.filter.K8sAudienceTestSupport.requestWithHeaders;
 
 /**
@@ -171,6 +172,19 @@ public class K8sServerNameHeaderToleranceTest {
       assertTrue(result.message(), result.message().startsWith(
           "Missing or unparseable destination server name in header " + SERVER_NAME_HEADER));
     }
+  }
+
+  @Test
+  public void testASkippedServiceNameIsRecordedForATokenWithNoActClaim() throws Exception {
+    // The skip is reached whenever an aud entry is compared, which a token with no act claim does
+    // too while validate.audiences.without.act.claim keeps its default.
+    final AudienceValidationResult result = init(params(true))
+        .validate(requestWithHeaders(headers(null)), nonDelegationToken(AUD_OTHER_SERVICE), null);
+    assertTrue(result.message(), result.isValid());
+
+    final String message = auditor.entries.get(0).message();
+    assertTrue(message, message.contains("event_type=audience_check"));
+    assertTrue(message, message.endsWith(" skipped=dest_service_name"));
   }
 
   // ---- the skip is audited; the two-skip combination is in the validator's audit test ----
