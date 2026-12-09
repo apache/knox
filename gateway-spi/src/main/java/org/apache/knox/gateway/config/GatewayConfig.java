@@ -202,6 +202,9 @@ public interface GatewayConfig {
   String JWKS_HTTP_READ_TIMEOUT_MS = "gateway.jwks.http.read.timeout.ms";
   int JWKS_HTTP_READ_TIMEOUT_MS_DEFAULT = 5000;
 
+  String ADMIN_QUERYABLE_CONFIGS = "gateway.admin.queryable.configs";
+  String ADMIN_QUERYABLE_CONFIGS_DEFAULT = "gateway.ldap.*,gateway.group.config.*";
+
   // KnoxIDF federated-OP back-channel (token exchange) HTTP client timeouts. Without these an
   // unresponsive external OP token endpoint pins the calling request thread indefinitely.
   String KNOXIDF_FEDERATED_OP_PREFIX = "gateway.knoxidf.federated.op.";
@@ -1442,5 +1445,7 @@ public interface GatewayConfig {
   int getDelegationServiceListMaxTotal();
 
   int getDelegationServiceListMaxPerAuthority();
+
+  Map<String, String> getQueryableConfigs(Collection<String> requestedNames);
 
 }

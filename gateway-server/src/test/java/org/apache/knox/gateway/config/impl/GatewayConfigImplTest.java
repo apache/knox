@@ -974,4 +974,60 @@ public class GatewayConfigImplTest {
     assertEquals(1500, config.getJwksHttpConnectTimeoutMs());
     assertEquals(7500, config.getJwksHttpReadTimeoutMs());
   }
+
+  @Test
+  public void testQueryableConfigsDefault() {
+    GatewayConfigImpl config = new GatewayConfigImpl();
+    config.set("gateway.ldap.port", "10389");
+    config.set("gateway.ldap.interceptor.x.url", "ldaps://ldap:636");
+    config.set("gateway.ldap.interceptor.x.systemPassword", "pw");
+    config.set("gateway.group.config.hadoop.security.group.mapping.ldap.url", "ldaps://ldap:636");
+
+    Map<String, String> all = config.getQueryableConfigs(Collections.emptyList());
+    assertEquals("10389", all.get("gateway.ldap.port"));
+    assertEquals("ldaps://ldap:636", all.get("gateway.ldap.interceptor.x.url"));
+    assertEquals("ldaps://ldap:636", all.get("gateway.group.config.hadoop.security.group.mapping.ldap.url"));
+    assertFalse(all.containsKey("gateway.ldap.interceptor.x.systemPassword"));
+    assertFalse(all.containsKey("gateway.port"));
+    assertTrue(all.keySet().stream().allMatch(k -> k.startsWith("gateway.ldap.") || k.startsWith("gateway.group.config.")));
+
+    Map<String, String> subset = config.getQueryableConfigs(
+        Arrays.asList("gateway.ldap.port", "gateway.port", "gateway.ldap.interceptor.x.systemPassword"));
+    assertEquals(Collections.singletonMap("gateway.ldap.port", "10389"), subset);
+  }
+
+  @Test
+  public void testQueryableConfigsOverride() {
+    GatewayConfigImpl config = new GatewayConfigImpl();
+    config.set("gateway.ldap.port", "10389");
+    config.set(GatewayConfig.ADMIN_QUERYABLE_CONFIGS, "gateway.port");
+    config.set("gateway.port", "8443");
+
+    assertEquals(Collections.singletonMap("gateway.port", "8443"), config.getQueryableConfigs(Collections.emptyList()));
+    assertTrue(config.getQueryableConfigs(Collections.singletonList("gateway.ldap.port")).isEmpty());
+
+    config.set(GatewayConfig.ADMIN_QUERYABLE_CONFIGS, "");
+    assertTrue(config.getQueryableConfigs(Collections.emptyList()).isEmpty());
+  }
+
+  @Test
+  public void testQueryableConfigsDoNotExpandVariables() {
+    GatewayConfigImpl config = new GatewayConfigImpl();
+    config.set("gateway.ldap.interceptor.x.systemPassword", "SECRET-VALUE");
+    config.set("gateway.ldap.interceptor.x.leak", "${gateway.ldap.interceptor.x.systemPassword}");
+
+    assertEquals("${gateway.ldap.interceptor.x.systemPassword}",
+        config.getQueryableConfigs(Collections.singletonList("gateway.ldap.interceptor.x.leak")).get("gateway.ldap.interceptor.x.leak"));
+    assertFalse(config.getQueryableConfigs(Collections.emptyList()).containsValue("SECRET-VALUE"));
+  }
+
+  @Test
+  public void testQueryableConfigPatternsDoNotExpandVariables() {
+    GatewayConfigImpl config = new GatewayConfigImpl();
+    config.set("gateway.port", "8443");
+    config.set("gateway.qtest.patterns", "gateway.port");
+    config.set(GatewayConfig.ADMIN_QUERYABLE_CONFIGS, "${gateway.qtest.patterns}");
+
+    assertTrue(config.getQueryableConfigs(Collections.singletonList("gateway.port")).isEmpty());
+  }
 }
