@@ -216,6 +216,7 @@ Which fields appear is itself information, by one convention:
 Field                  | Description
 -----------------------|-----------
 event_type             | `delegated_audience_check` for a token carrying an `act` claim, `audience_check` for one without.
+aud_validation_rule    | Which rule decided: `k8s_service` for the destination match this page describes, `configured_audiences` for the fixed `knox.token.audiences` list. Always present. See Which rule decided below.
 token_id               | The `knox.id` claim, truncated for display. Empty for a token Knox did not mint.
 token_jti              | The `jti` claim, or `sha256:` followed by sixteen hex characters of the SHA-256 of the token's signature when the token carries no `jti`. Knox sets no `jti`, so a Knox-minted token always takes the fallback. Searching for `token_id= ` finds tokens Knox did not mint, `token_jti=sha256:` finds tokens whose issuer set no `jti`, and both on one line means neither identifier was available.
 sub                    | The token's subject.
@@ -231,6 +232,29 @@ skipped                | Comparisons the check could not make, comma-joined: `de
 reason                 | On failure only. A stable code, today always `audience_invalid`.
 detail                 | On failure only. The validator's own rejection message.
 
+##### Which rule decided #####
+
+A token carrying an `act` claim is always matched against the destination, so
+its record always reads `aud_validation_rule=k8s_service`. A token without one
+is matched against the destination too while
+`request.audience.k8s.validate.audiences.without.act.claim` keeps its default of
+`true`; set that parameter `false` and such a token is instead checked against
+the fixed `knox.token.audiences` list, and the record reads
+`aud_validation_rule=configured_audiences`.
+
+That distinction matters because the destination fields are recorded either way.
+They are read for the record before the check runs, so on a
+`configured_audiences` record `dest_service`, `dest_spiffe_id`, `dest_path`,
+`dest_url` and `source_spiffe_id` are present and describe where the request was
+headed -- but took no part in the decision. Without the rule field a single line
+could not be told apart from a destination check that passed, and working it out
+otherwise needs the topology as it was when the line was written.
+
+The value also tells you whose field names the rest of the line uses. `ACTION`
+is `audience-validation` for whichever validator is configured, and the record
+carries nothing else naming its writer, so `k8s_service` is what identifies the
+remaining fields as this validator's and this page as their documentation.
+
 The inbound request path is not a message field: it is already this record's
 RESOURCE_NAME column.
 
@@ -239,6 +263,71 @@ that produced a record with OUTCOME `success` can still be rejected afterwards,
 and such a rejection is recorded under ACTION `authentication` only for a
 delegation token; for a token with no `act` claim, this record is the only one
 the request leaves.
+
+##### Correlating a token from minting to use #####
+
+Two records identify a token, and neither is a direct join key to the record
+written when the token was minted.
+
+`token_exchange_minted`, emitted by the KNOXTOKEN service, records
+`issued_token_jti` as the **full** `knox.id` of the token it issued. This
+validator records `token_id` as that same id's **display truncation**, which for
+a UUID is its first dash-separated segment, an ellipsis, then its last. So a
+query from minting to use has to derive the display form from the full id rather
+than matching the two directly:
+
+    issued_token_jti=3f2a1b4c-9d8e-4f7a-b6c5-0a1b2c3d4e5f
+    token_id=3f2a1b4c...0a1b2c3d4e5f
+
+The truncation is Knox-wide behaviour, not this validator's; see
+[Audit](config_audit.md).
+
+`token_jti` does **not** correlate to minting. It carries the token's `jti`
+claim, and Knox mints no `jti`, so for a Knox-issued token it falls back to a
+digest of the signature -- a different identifier from `issued_token_jti`
+entirely. It is useful for recognising the same token across requests, and for
+tokens from a federated issuer that does set `jti`, but not for finding the mint.
+
+Records from the same request join on the audit log's REQUEST_ID column instead,
+which is how an `audience-validation` record pairs with the `authentication`
+record for the same request.
+
+##### Why the request path is never used for matching #####
+
+This validator matches only against trusted headers, never against the request
+path or the record's RESOURCE_NAME, and it fails closed when a header it needs
+carries nothing usable rather than falling back to the request.
+
+That is deliberate and it is the point of the trusted headers. Their value is
+not that they cannot be altered in transit; it is that the platform guarantees
+it strips and sets them, so their **absence is detectable and fatal**. A fallback
+to the request line would convert "the platform asserted nothing" into "the
+caller chose the destination", which is exactly what someone who can reach Knox
+without the header injection needs -- by routing straight to a pod, through a
+namespace with no injector, or past a misconfigured route.
+
+The request path could not serve anyway. Which service a request reaches is
+decided by the mesh from the authority and its routing rules, and the authority
+is caller-settable, so the destination service is not in the request line at
+all. In an external-authorization deployment the path this validator's process
+sees is its own endpoint's path with the caller's path appended, making it a
+composite of Knox's routing and the caller's request rather than the
+destination's path.
+
+RESOURCE_NAME is still recorded on every record, as every Knox audit record
+records it. It is not header-forgeable -- it is built from the servlet request
+line, with no header input -- but it is what the caller asked for and an ingress
+may have rewritten it, so it is context rather than a platform assertion about
+the destination. The fields below are what the check actually used.
+
+##### Field trust #####
+
+Field                   | Source
+------------------------|-------
+`dest_service`, `dest_spiffe_id`, `dest_path`, `dest_url`, `source_spiffe_id` | Platform-asserted, from the configured trusted headers. These are what the check compares.
+`token_id`, `token_jti`, `sub`, `act_chain`, `act_unreadable`, `aud` | From the token, and read **before its signature is verified**. Treat as caller-supplied until the matching `authentication` record shows the request was accepted.
+RESOURCE_NAME | From the request line. Not header-forgeable, but caller-chosen and possibly rewritten upstream; see above.
+`event_type`, `aud_validation_rule`, `skipped`, `reason`, `detail` | The validator's own account of what it did.
 
 ##### Prerequisites #####
 

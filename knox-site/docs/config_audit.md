@@ -85,12 +85,26 @@ is the inbound request path. What its LOGGING_MESSAGE contains is up to the
 validator; for the one Knox ships, see
 [Request Audience Validator](config_request_audience_validator.md).
 
+One message field is worth knowing generally: `aud_validation_rule` names which
+rule decided the check, and so which validator wrote the record and whose
+documentation describes its remaining fields.
+
 The audience check runs after the token's expiry and state checks but before the
 not-before, token-enabled and idle-timeout checks and before the signature is
 verified. So every value such a record reports was read from an unverified token,
 and a request that produced one with OUTCOME `success` can still be rejected
 afterwards. Where the ordering places the check is a property of the
 authentication filter, not of whichever validator is configured.
+
+##### Token identifiers in audit records #####
+
+Where a record names a token by its Knox id, it records the **display
+truncation** produced by `Tokens.getTokenIDDisplayText`, not the raw id: for a
+UUID, the first dash-separated segment, an ellipsis, then the last. Records that
+report an id they issued, such as the token service's `token_exchange_minted`,
+carry the full value. So correlating a minted token with its later use means
+deriving the display form from the full id rather than matching the two
+directly.
 
 #### Audit log rotation ####
 
