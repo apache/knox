@@ -138,14 +138,21 @@ public class JDBCTokenStateService extends AbstractPersistentTokenStateService i
         log.failedToSaveTokenInDatabase(displayableTokenId);
         throw new TokenStateServiceException("Failed to save token " + displayableTokenId + " in the database");
       }
+    } catch (TokenStateDatabase.MetadataInsertException e) {
+      // a constraint violation on the metadata does not mean that the token already exists
+      throw tokenSavingError(displayableTokenId, e);
     } catch (SQLException e) {
       if (JDBCUtils.isUniqueConstraintViolation(e)) {
         log.tokenAlreadyExistsInDatabase(displayableTokenId);
         throw new TokenAlreadyExistsException("A token with id " + displayableTokenId + " already exists", e);
       }
-      log.errorSavingTokenInDatabase(displayableTokenId, e.getMessage(), e);
-      throw new TokenStateServiceException("An error occurred while saving token " + displayableTokenId + " in the database", e);
+      throw tokenSavingError(displayableTokenId, e);
     }
+  }
+
+  private TokenStateServiceException tokenSavingError(String displayableTokenId, SQLException e) {
+    log.errorSavingTokenInDatabase(displayableTokenId, e.getMessage(), e);
+    return new TokenStateServiceException("An error occurred while saving token " + displayableTokenId + " in the database", e);
   }
 
   private static Map<String, String> getNonBlankMetadata(TokenMetadata metadata) {

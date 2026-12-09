@@ -118,11 +118,28 @@ public class TokenStateDatabase extends KnoxDatabase {
           setAddMetadataParameters(addMetadataStatement, tokenId, metadata.getKey(), metadata.getValue());
           addMetadataStatement.addBatch();
         }
-        addMetadataStatement.executeBatch();
+        try {
+          addMetadataStatement.executeBatch();
+        } catch (SQLException e) {
+          throw new MetadataInsertException(e);
+        }
       }
     }
     connection.commit();
     return true;
+  }
+
+  /**
+   * Thrown when the token row was inserted but its metadata could not be. It lets callers tell a
+   * constraint violation on the metadata (e.g. two names that only differ in case on a database with a
+   * case-insensitive collation) apart from a duplicate token id.
+   */
+  static class MetadataInsertException extends SQLException {
+    private static final long serialVersionUID = 1L;
+
+    MetadataInsertException(SQLException cause) {
+      super("Failed to insert token metadata: " + cause.getMessage(), cause.getSQLState(), cause.getErrorCode(), cause);
+    }
   }
 
   private static void setAddTokenParameters(PreparedStatement addTokenStatement, String tokenId, long issueTime, long expiration, long maxLifetimeDuration) throws SQLException {

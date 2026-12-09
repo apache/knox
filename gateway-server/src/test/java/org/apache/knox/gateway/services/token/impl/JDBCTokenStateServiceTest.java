@@ -38,7 +38,9 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -409,13 +411,60 @@ public class JDBCTokenStateServiceTest {
         if ("rollback".equals(method.getName())) {
           throw rollbackError;
         }
-        try {
-          return method.invoke(connection, args);
-        } catch (InvocationTargetException e) {
-          throw e.getCause();
-        }
+        return invoke(method, connection, args);
       });
     });
+  }
+
+  @Test
+  public void testMetadataConstraintViolationIsNotReportedAsTokenAlreadyExists() throws Exception {
+    truncateDatabase();
+    final String tokenId = "token-with-colliding-metadata";
+    final long issueTime = System.currentTimeMillis();
+    // simulates e.g. MySQL rejecting two metadata names that only differ in case (H2 is case-sensitive)
+    final SQLException metadataError = new BatchUpdateException("Duplicate entry for key 'PRIMARY'", "23000", 1062, new int[0]);
+
+    final TokenStateDatabase originalTokenDatabase = (TokenStateDatabase) FieldUtils.readField(jdbcTokenStateService, "tokenDatabase", true);
+    FieldUtils.writeField(jdbcTokenStateService, "tokenDatabase", new TokenStateDatabase(getFailingMetadataInsertDataSource(metadataError), DatabaseType.H2.type()), true);
+    try {
+      final TokenStateServiceException e = assertThrows(TokenStateServiceException.class,
+          () -> jdbcTokenStateService.addToken(tokenId, issueTime, issueTime + 1000, 1000, new TokenMetadata("user")));
+      assertFalse(e instanceof TokenAlreadyExistsException);
+      assertEquals(metadataError, e.getCause().getCause());
+    } finally {
+      FieldUtils.writeField(jdbcTokenStateService, "tokenDatabase", originalTokenDatabase, true);
+    }
+    // the token row was rolled back together with its metadata
+    assertThrows(UnknownTokenException.class, () -> jdbcTokenStateService.getTokenExpiration(tokenId));
+  }
+
+  private static DataSource getFailingMetadataInsertDataSource(SQLException metadataError) {
+    return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (dataSourceProxy, dataSourceMethod, dataSourceArgs) -> {
+      if (!"getConnection".equals(dataSourceMethod.getName())) {
+        throw new UnsupportedOperationException(dataSourceMethod.getName());
+      }
+      final Connection connection = getConnection();
+      return Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (connectionProxy, method, args) -> {
+        final Object result = invoke(method, connection, args);
+        if (!"prepareStatement".equals(method.getName()) || !String.valueOf(args[0]).startsWith("INSERT INTO " + TokenStateDatabase.TOKEN_METADATA_TABLE_NAME)) {
+          return result;
+        }
+        return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(), new Class<?>[] {PreparedStatement.class}, (statementProxy, statementMethod, statementArgs) -> {
+          if ("executeBatch".equals(statementMethod.getName())) {
+            throw metadataError;
+          }
+          return invoke(statementMethod, result, statementArgs);
+        });
+      });
+    });
+  }
+
+  private static Object invoke(Method method, Object target, Object[] args) throws Throwable {
+    try {
+      return method.invoke(target, args);
+    } catch (InvocationTargetException e) {
+      throw e.getCause();
+    }
   }
 
   @Test
