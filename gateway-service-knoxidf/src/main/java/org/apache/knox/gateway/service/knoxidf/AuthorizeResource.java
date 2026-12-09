@@ -135,6 +135,13 @@ public class AuthorizeResource extends PasscodeTokenResourceBase {
             "given_name", "family_name", "name", "locale");
 
     private static final String UTF_8 = StandardCharsets.UTF_8.name();
+
+    // Per-request stash for the metadata of the auth code being issued, so that it is stored together
+    // with the token in one shot (see addArbitraryTokenMetadata) rather than in a separate metadata
+    // update afterwards. This resource is a singleton, but the @Context request is a per-request proxy,
+    // so the attribute is request-scoped.
+    static final String AUTH_CODE_METADATA_ATTR = "knoxidf.authorize.authCodeMetadata";
+
     private AuthzFlowStateStore authzFlowStateStore;
 
     @Context
@@ -277,11 +284,16 @@ public class AuthorizeResource extends PasscodeTokenResourceBase {
     private Response getAuthCodeFromKnox(final AuthorizeRequestMetadata authorizeRequestMetadata, final Pair<String, String> federatedTokens) {
         final String clientId = authorizeRequestMetadata.getClientId();
         final String subject = KnoxIDFAudit.subjectLabel(authorizeRequestMetadata.getSubject());
-        final Response tokenResponse = getAuthenticationToken();
+        final Response tokenResponse;
+        request.setAttribute(AUTH_CODE_METADATA_ATTR, buildAuthCodeMetadata(authorizeRequestMetadata, federatedTokens));
+        try {
+            tokenResponse = getAuthenticationToken();
+        } finally {
+            request.removeAttribute(AUTH_CODE_METADATA_ATTR);
+        }
         if (tokenResponse.getStatus() == Response.Status.OK.getStatusCode()) {
             final Map<String, String> tokenResponseMap = JsonUtils.getMapFromJsonString(tokenResponse.getEntity().toString());
             final String tokenId = tokenResponseMap.get(TOKEN_ID);
-            decorateAuthCodeToken(tokenId, authorizeRequestMetadata, federatedTokens);
             // An authorization code was issued to the client for this subject. The code is masked;
             // it is a single-use credential and its full value must never appear in the audit log.
             KnoxIDFAudit.audit(Action.AUTHORIZATION, KnoxIDFAudit.mask(clientId), ResourceType.PRINCIPAL,
@@ -483,7 +495,17 @@ public class AuthorizeResource extends PasscodeTokenResourceBase {
         return Response.status(Response.Status.FORBIDDEN).entity("Consent denied!").build();
     }
 
-    private void decorateAuthCodeToken(final String tokenId, final AuthorizeRequestMetadata authorizeRequestMetadata, final Pair<String, String> federatedTokens) {
+    @Override
+    protected void addArbitraryTokenMetadata(TokenMetadata tokenMetadata) {
+        super.addArbitraryTokenMetadata(tokenMetadata);
+        @SuppressWarnings("unchecked")
+        final Map<String, String> authCodeMetadata = (Map<String, String>) request.getAttribute(AUTH_CODE_METADATA_ATTR);
+        if (authCodeMetadata != null) {
+            authCodeMetadata.forEach(tokenMetadata::add);
+        }
+    }
+
+    private Map<String, String> buildAuthCodeMetadata(final AuthorizeRequestMetadata authorizeRequestMetadata, final Pair<String, String> federatedTokens) {
         final Map<String, String> authCodeTokenMap = new HashMap<>();
         authCodeTokenMap.put(TokenMetadata.TYPE, TokenMetadataType.AUTH_CODE.name());
         authCodeTokenMap.put(CLIENT_ID, authorizeRequestMetadata.getClientId());
@@ -508,7 +530,7 @@ public class AuthorizeResource extends PasscodeTokenResourceBase {
             // exposure. If a future feature needs it, store it encrypted, not in the clear.
             authCodeTokenMap.put(FEDERATED_IDENTITY_ID, federatedTokens.getLeft());
         }
-        tokenStateService.addMetadata(tokenId, new TokenMetadata(authCodeTokenMap));
+        return authCodeTokenMap;
     }
 
     private Response verifyParams(final AuthorizeRequestMetadata authorizeRequestMetadata) {

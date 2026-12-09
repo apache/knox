@@ -68,6 +68,28 @@ public interface TokenStateService extends Service {
   void addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration);
 
   /**
+   * Add state, along with its metadata, for the specified new token.
+   * <p>
+   * Persistent implementations are expected to store the token and all of its metadata in a single
+   * operation, so that the token never exists without its metadata. The default implementation
+   * delegates to {@link #addToken(String, long, long, long)} and {@link #addMetadata(String, TokenMetadata)}.
+   * <p>
+   * Use {@link #addMetadata(String, TokenMetadata)} to update the metadata of an existing token.
+   *
+   * @param tokenId             The token unique identifier.
+   * @param issueTime           The time the token was issued.
+   * @param expiration          The token expiration time.
+   * @param maxLifetimeDuration The maximum allowed lifetime for the token.
+   * @param metadata            The token metadata; may be null if the token has no metadata.
+   */
+  default void addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration, TokenMetadata metadata) {
+    addToken(tokenId, issueTime, expiration, maxLifetimeDuration);
+    if (metadata != null) {
+      addMetadata(tokenId, metadata);
+    }
+  }
+
+  /**
    * @param tokenId
    *          The token unique identifier.
    * @return The time the token was issued.

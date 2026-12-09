@@ -161,8 +161,7 @@ public class TokenMigrationTool {
   private void saveTokenIfComplete(TokenStateService tokenStateService, String tokenId, TokenData tokenData) {
     if (tokenId != null && tokenData.isComplete() && !tokenData.isProcessed()) {
       if (migrateToken(tokenData)) {
-        tokenStateService.addToken(tokenId, tokenData.issueTime, tokenData.expiration, tokenData.maxLifeTime);
-        tokenStateService.addMetadata(tokenId, tokenData.metadata);
+        tokenStateService.addToken(tokenId, tokenData.issueTime, tokenData.expiration, tokenData.maxLifeTime, tokenData.metadata);
         if (verbose) {
           log("Migrated token " + Tokens.getTokenIDDisplayText(tokenId) + " into the configured TokenStateService backend.");
         }
