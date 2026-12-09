@@ -1029,8 +1029,9 @@ public class GatewayServer {
     createArchiveTempDir( warDir );
   }
 
-  private synchronized void internalActivateTopology( Topology topology, File topoDir ) {
+  private synchronized Throwable internalActivateTopology( Topology topology, File topoDir ) {
     final String name = topology.getName();
+    Throwable firstFailure = null;
 
     // Add the topology to the inactive set until it has been activated
     addInactiveTopology(name);
@@ -1039,15 +1040,19 @@ public class GatewayServer {
     File[] files = topoDir.listFiles( new RegexFilenameFilter( "%.*" ) );
     if( files != null ) {
       for( File file : files ) {
-        internalActivateArchive( topology, file );
+        final Throwable failure = internalActivateArchive( topology, file );
+        if( firstFailure == null ) {
+          firstFailure = failure;
+        }
       }
     }
 
     // Remove the topology from the inactive set
     removeInactiveTopology(name);
+    return firstFailure;
   }
 
-  private synchronized void internalActivateArchive( Topology topology, File warDir ) {
+  private synchronized Throwable internalActivateArchive( Topology topology, File warDir ) {
     log.activatingTopologyArchive( topology.getName(), warDir.getName() );
     try {
       WebAppContext newContext = createWebAppContext( topology, warDir, Urls.decode( warDir.getName() ) );
@@ -1066,10 +1071,11 @@ public class GatewayServer {
           throw newContext.getUnavailableException();
         }
       }
-
+      return null;
     } catch( Throwable e ) {
       auditor.audit( Action.DEPLOY, topology.getName(), ResourceType.TOPOLOGY, ActionOutcome.FAILURE );
       log.failedToDeployTopology( topology.getName(), e );
+      return e;
     }
   }
 
@@ -1180,9 +1186,12 @@ public class GatewayServer {
           FileUtils.deleteQuietly( file );
         }
       }
+      gatewayStatusService.onTopologyDeleted(topology.getName());
     }
 
     private void handleCreateDeployment(Topology topology, File deployDir) {
+      Throwable activationFailure = null;
+      boolean statusReported = false;
       try {
         File topoDir = calculateDeploymentDir( topology );
         if( !topoDir.exists() ) {
@@ -1207,19 +1216,31 @@ public class GatewayServer {
             throw new DeploymentException( "Failed to create topology deployment directory: " + topoDir.getAbsolutePath() );
           }
           internalDeployApplications( topology, topoDir );
-          internalActivateTopology( topology, topoDir );
+          activationFailure = internalActivateTopology( topology, topoDir );
           log.deployedTopology( topology.getName());
         } else {
           auditor.audit( Action.REDEPLOY, topology.getName(), ResourceType.TOPOLOGY, ActionOutcome.UNAVAILABLE );
           log.redeployingTopology( topology.getName(), topoDir.getAbsolutePath() );
-          internalActivateTopology( topology, topoDir );
+          activationFailure = internalActivateTopology( topology, topoDir );
           log.redeployedTopology( topology.getName() );
         }
-        cleanupTopologyDeployments( deployDir, topology );
-        gatewayStatusService.onTopologyReady(topology.getName());
+        if( activationFailure != null ) {
+          gatewayStatusService.onTopologyFailed(topology.getName(), activationFailure);
+        } else {
+          gatewayStatusService.onTopologyReady(topology.getName());
+        }
+        statusReported = true;
       } catch( Throwable e ) {
         auditor.audit( Action.DEPLOY, topology.getName(), ResourceType.TOPOLOGY, ActionOutcome.FAILURE );
         log.failedToDeployTopology( topology.getName(), e );
+        gatewayStatusService.onTopologyFailed(topology.getName(), e);
+      }
+      if( statusReported ) {
+        try {
+          cleanupTopologyDeployments( deployDir, topology );
+        } catch( RuntimeException e ) {
+          log.failedToCleanupDeployments( topology.getName(), e );
+        }
       }
     }
   }

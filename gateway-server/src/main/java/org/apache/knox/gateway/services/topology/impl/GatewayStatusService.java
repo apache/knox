@@ -18,6 +18,7 @@
 package org.apache.knox.gateway.services.topology.impl;
 
 import java.io.File;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
@@ -29,15 +30,38 @@ import org.apache.knox.gateway.config.GatewayConfig;
 import org.apache.knox.gateway.i18n.messages.MessagesFactory;
 import org.apache.knox.gateway.services.Service;
 import org.apache.knox.gateway.services.ServiceLifecycleException;
+import org.apache.knox.gateway.services.topology.TopologyDeploymentStatus;
+import org.apache.knox.gateway.util.ThrowableUtils;
 
 public class GatewayStatusService implements Service {
   private static final GatewayMessages LOG = MessagesFactory.get(GatewayMessages.class);
+  private static final String UNKNOWN_FAILURE = "Unknown deployment failure";
   private final Set<String> deployedTopologies = new HashSet<>();
+  private final Map<String, String> deploymentFailures = new HashMap<>();
   private Set<String> topologyNamesToCheck = new HashSet<>();
   private GatewayConfig config;
 
   public synchronized void onTopologyReady(String topologyName) {
     deployedTopologies.add(topologyName);
+    deploymentFailures.remove(topologyName);
+  }
+
+  public synchronized void onTopologyFailed(String topologyName, Throwable cause) {
+    deployedTopologies.remove(topologyName);
+    deploymentFailures.put(topologyName, cause == null ? UNKNOWN_FAILURE : ThrowableUtils.describeCauseChain(cause));
+  }
+
+  public synchronized void onTopologyDeleted(String topologyName) {
+    deployedTopologies.remove(topologyName);
+    deploymentFailures.remove(topologyName);
+  }
+
+  public synchronized TopologyDeploymentStatus getDeploymentStatus(String topologyName) {
+    final String failure = deploymentFailures.get(topologyName);
+    if (failure != null) {
+      return TopologyDeploymentStatus.failed(failure);
+    }
+    return deployedTopologies.contains(topologyName) ? TopologyDeploymentStatus.deployed() : TopologyDeploymentStatus.unknown();
   }
 
   public synchronized boolean status() {

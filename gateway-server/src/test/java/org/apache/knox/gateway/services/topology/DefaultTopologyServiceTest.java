@@ -22,6 +22,9 @@ import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.monitor.FileAlterationListener;
 import org.apache.knox.gateway.GatewayServer;
+import org.apache.knox.gateway.audit.api.Action;
+import org.apache.knox.gateway.audit.api.ActionOutcome;
+import org.apache.knox.gateway.audit.log4j.audit.AuditConstants;
 import org.apache.knox.gateway.config.GatewayConfig;
 import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.knox.gateway.services.ServiceType;
@@ -34,6 +37,8 @@ import org.apache.knox.gateway.topology.discovery.ClusterConfigurationMonitor;
 import org.apache.knox.gateway.topology.simple.SimpleDescriptor;
 import org.apache.knox.gateway.topology.simple.SimpleDescriptorFactory;
 import org.apache.knox.test.TestUtils;
+import org.apache.knox.test.log.CollectAppender;
+import org.apache.logging.log4j.core.LogEvent;
 import org.apache.knox.gateway.topology.Param;
 import org.apache.knox.gateway.topology.Provider;
 import org.apache.knox.gateway.topology.Topology;
@@ -44,6 +49,7 @@ import org.easymock.EasyMock;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.xml.sax.SAXException;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -64,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.easymock.EasyMock.anyObject;
 import static org.hamcrest.CoreMatchers.is;
@@ -75,6 +82,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class DefaultTopologyServiceTest {
   private File createDir() throws IOException {
@@ -954,6 +962,400 @@ public class DefaultTopologyServiceTest {
       assertTrue(validator.getErrorString(), validator.validateTopology());
     } finally {
       FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  private static final String RAW_TOPOLOGY =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+      "<!-- kept as written -->\n" +
+      "<topology>\n" +
+      "  <gateway>\n" +
+      "    <provider><role>authentication</role><name>Anonymous</name><enabled>true</enabled></provider>\n" +
+      "  </gateway>\n" +
+      "  <service>\n" +
+      "    <role>WEBHDFS</role>\n" +
+      "    <url>http://localhost:50070/webhdfs</url>\n" +
+      "    <dispatch><classname>org.example.CustomDispatch</classname></dispatch>\n" +
+      "  </service>\n" +
+      "</topology>\n";
+
+  private static final String SCHEMA_INVALID_TOPOLOGY =
+      "<topology>\n" +
+      "  <gateway>\n" +
+      "    <provider><role>authentication</role><name>Anonymous</name><enabled>true</enabled></provider>\n" +
+      "  </gateway>\n" +
+      "  <application><name>app</name></application>\n" +
+      "  <service><role>WEBHDFS</role><url>http://localhost:50070/webhdfs</url></service>\n" +
+      "</topology>\n";
+
+  private DefaultTopologyService createRawTopologyService(File topologyDir, boolean strict) throws Exception {
+    final GatewayConfig config = EasyMock.createNiceMock(GatewayConfig.class);
+    EasyMock.expect(config.getGatewayTopologyDir()).andReturn(topologyDir.getAbsolutePath()).anyTimes();
+    EasyMock.expect(config.isTopologyValidationEnabled()).andReturn(strict).anyTimes();
+    EasyMock.replay(config);
+    final DefaultTopologyService topologyService = new DefaultTopologyService();
+    topologyService.init(config, new HashMap<>());
+    topologyService.reloadTopologies();
+    return topologyService;
+  }
+
+  private void assertNoTempFiles(File topologyDir) {
+    final String[] leftovers = topologyDir.list((d, n) -> n.endsWith(".temp"));
+    assertNotNull(leftovers);
+    assertEquals(0, leftovers.length);
+  }
+
+  @Test
+  public void testDeployTopologyContentStoresContentVerbatim() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final TestTopologyListener topoListener = new TestTopologyListener();
+      topologyService.addTopologyChangeListener(topoListener);
+
+      final TopologyContentDeployment result = topologyService.deployTopologyContent("raw", RAW_TOPOLOGY);
+
+      assertTrue(result.isCreated());
+      assertTrue(result.isChanged());
+      assertTrue(result.getWarnings().isEmpty());
+      assertEquals(RAW_TOPOLOGY, FileUtils.readFileToString(new File(topologyDir, "raw.xml"), StandardCharsets.UTF_8));
+      assertEquals(1, topoListener.events.size());
+      assertEquals(TopologyEvent.Type.CREATED, topoListener.events.get(0).get(0).getType());
+      final Topology deployed = topologyService.getTopologies().iterator().next();
+      assertEquals("org.example.CustomDispatch", deployed.getServices().iterator().next().getDispatch().getClassName());
+      assertNoTempFiles(topologyDir);
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentUnchangedDoesNotRedeploy() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      topologyService.deployTopologyContent("raw", RAW_TOPOLOGY);
+      final TestTopologyListener topoListener = new TestTopologyListener();
+      topologyService.addTopologyChangeListener(topoListener);
+
+      final TopologyContentDeployment result = topologyService.deployTopologyContent("raw", RAW_TOPOLOGY);
+
+      assertFalse(result.isCreated());
+      assertFalse(result.isChanged());
+      assertTrue(topoListener.events.isEmpty());
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentValidatesUnchangedContent() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final String invalid = "<?xml version=\"1.0\"?>\n<!DOCTYPE foo [<!ENTITY x \"y\">]>\n<topology/>\n";
+      FileUtils.writeStringToFile(new File(topologyDir, "ondisk.xml"), invalid, StandardCharsets.UTF_8);
+
+      assertInvalid(topologyService, "ondisk", invalid);
+
+      topologyService.deployTopologyContent("lenient", SCHEMA_INVALID_TOPOLOGY);
+      final TopologyContentDeployment unchanged = topologyService.deployTopologyContent("lenient", SCHEMA_INVALID_TOPOLOGY);
+      assertFalse(unchanged.isChanged());
+      assertFalse(unchanged.getWarnings().isEmpty());
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentWarnsWhenWrittenTopologyCannotBeLoaded() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final GatewayConfig config = EasyMock.createNiceMock(GatewayConfig.class);
+      EasyMock.expect(config.getGatewayTopologyDir()).andReturn(topologyDir.getAbsolutePath()).anyTimes();
+      EasyMock.replay(config);
+      final AtomicInteger parses = new AtomicInteger();
+      final DefaultTopologyService topologyService = new DefaultTopologyService() {
+        @Override
+        public Topology parse(String content) throws IOException, SAXException {
+          if (parses.incrementAndGet() > 1) {
+            throw new SAXException("simulated load failure");
+          }
+          return super.parse(content);
+        }
+      };
+      topologyService.init(config, new HashMap<>());
+
+      final TopologyContentDeployment result = topologyService.deployTopologyContent("unloadable", RAW_TOPOLOGY);
+
+      assertTrue(result.isChanged());
+      assertTrue(result.getWarnings().toString(), result.getWarnings().stream().anyMatch(w -> w.contains("could not be loaded")));
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentUpdatesExisting() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      topologyService.deployTopologyContent("raw", RAW_TOPOLOGY);
+      final String updated = RAW_TOPOLOGY.replace("50070", "50071");
+
+      final TopologyContentDeployment result = topologyService.deployTopologyContent("raw", updated);
+
+      assertFalse(result.isCreated());
+      assertTrue(result.isChanged());
+      assertEquals(updated, FileUtils.readFileToString(new File(topologyDir, "raw.xml"), StandardCharsets.UTF_8));
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentRejectsDoctype() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final String xxe = "<?xml version=\"1.0\"?>\n<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/hosts\"> ]>\n"
+          + RAW_TOPOLOGY.substring(RAW_TOPOLOGY.indexOf("<topology>")).replace("Anonymous", "&xxe;");
+
+      assertInvalid(topologyService, "raw", xxe);
+      assertFalse(new File(topologyDir, "raw.xml").exists());
+      assertNoTempFiles(topologyDir);
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentRejectsInvalidContentAndKeepsExisting() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      topologyService.deployTopologyContent("raw", RAW_TOPOLOGY);
+
+      assertInvalid(topologyService, "raw", "<topology><gateway>");
+      assertInvalid(topologyService, "raw", "<notatopology/>");
+      assertInvalid(topologyService, "raw", "   ");
+      assertInvalid(topologyService, "raw", null);
+
+      assertEquals(RAW_TOPOLOGY, FileUtils.readFileToString(new File(topologyDir, "raw.xml"), StandardCharsets.UTF_8));
+      assertNoTempFiles(topologyDir);
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentReportsSchemaErrorsAsWarningsWhenNotStrict() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+
+      final TopologyContentDeployment result = topologyService.deployTopologyContent("lenient", SCHEMA_INVALID_TOPOLOGY);
+
+      assertTrue(result.isChanged());
+      assertFalse(result.getWarnings().isEmpty());
+      assertTrue(new File(topologyDir, "lenient.xml").exists());
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentRejectsSchemaErrorsWhenStrict() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, true);
+
+      assertInvalid(topologyService, "strict", SCHEMA_INVALID_TOPOLOGY);
+      assertFalse(new File(topologyDir, "strict.xml").exists());
+      assertNoTempFiles(topologyDir);
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentRejectsPathTraversal() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+
+      assertInvalid(topologyService, "../evil", RAW_TOPOLOGY);
+      assertInvalid(topologyService, "sub/evil", RAW_TOPOLOGY);
+      assertFalse(new File(dir, "evil.xml").exists());
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testRedeployOnlyTouchesTopLevelRedeployTime() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final String tricky = "a</topology><redeployTime>1</redeployTime>b";
+      final String content =
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+          "<topology>\n" +
+          "  <!-- not the end: </topology> <redeployTime>2</redeployTime> -->\n" +
+          "  <gateway>\n" +
+          "    <provider>\n" +
+          "      <role>authentication</role><name>Anonymous</name><enabled>true</enabled>\n" +
+          "      <param><name>tricky</name><value><![CDATA[" + tricky + "]]></value></param>\n" +
+          "    </provider>\n" +
+          "  </gateway>\n" +
+          "  <service><role>WEBHDFS</role><url>http://localhost:50070/webhdfs</url></service>\n" +
+          "</topology>\n" +
+          "<!-- trailing </topology> -->\n";
+      topologyService.deployTopologyContent("tricky", content);
+      final File file = new File(topologyDir, "tricky.xml");
+
+      topologyService.redeployTopology("tricky");
+      final String once = FileUtils.readFileToString(file, StandardCharsets.UTF_8);
+      topologyService.redeployTopology("tricky");
+      final String twice = FileUtils.readFileToString(file, StandardCharsets.UTF_8);
+      topologyService.reloadTopologies();
+
+      final String withoutTimestamp = twice.replaceFirst("   <redeployTime>\\d+</redeployTime>\n</topology>\n<!--", "</topology>\n<!--");
+      assertEquals(content, withoutTimestamp);
+      assertEquals(once.length(), twice.length());
+      final Topology topology = topologyService.getTopologies().iterator().next();
+      assertTrue(topology.getRedeployTime() > 0);
+      assertEquals(tricky, topology.getProvider("authentication", "Anonymous").getParams().get("tricky"));
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testRedeployReplacesExistingRedeployTimeWithoutLeavingBlankLines() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final String content = RAW_TOPOLOGY.replace("</topology>", "   <redeployTime>5</redeployTime>\n</topology>");
+      topologyService.deployTopologyContent("existing", content);
+
+      topologyService.redeployTopology("existing");
+
+      final String updated = FileUtils.readFileToString(new File(topologyDir, "existing.xml"), StandardCharsets.UTF_8);
+      assertFalse(updated.contains("<redeployTime>5</redeployTime>"));
+      assertEquals(RAW_TOPOLOGY, updated.replaceFirst("   <redeployTime>\\d+</redeployTime>\n", ""));
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testRedeployKeepsCommentNextToRedeployTime() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final String content = RAW_TOPOLOGY.replace("</topology>", "  <!-- keep --><redeployTime>5</redeployTime>\n</topology>");
+      topologyService.deployTopologyContent("comment", content);
+
+      topologyService.redeployTopology("comment");
+
+      final String updated = FileUtils.readFileToString(new File(topologyDir, "comment.xml"), StandardCharsets.UTF_8);
+      assertTrue(updated.contains("  <!-- keep -->"));
+      assertFalse(updated.contains("<redeployTime>5</redeployTime>"));
+      assertTrue(updated.matches("(?s).*<redeployTime>\\d+</redeployTime>\n</topology>\n"));
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testRedeployReplacesRedeployTimeVariants() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      final List<String> variants = Arrays.asList(
+          "<redeployTime>5<!-- hand edited --></redeployTime>",
+          "<redeployTime unit=\"ms\">5</redeployTime>",
+          "<redeployTime>5</redeployTime >");
+      for (int i = 0; i < variants.size(); i++) {
+        final String name = "variant" + i;
+        topologyService.deployTopologyContent(name, RAW_TOPOLOGY.replace("</topology>", "  " + variants.get(i) + "\n</topology>"));
+
+        topologyService.redeployTopology(name);
+        topologyService.redeployTopology(name);
+
+        final String updated = FileUtils.readFileToString(new File(topologyDir, name + ".xml"), StandardCharsets.UTF_8);
+        assertEquals(variants.get(i), RAW_TOPOLOGY, updated.replaceFirst("   <redeployTime>\\d+</redeployTime>\n", ""));
+      }
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  @Test
+  public void testDeployTopologyContentAuditsRejectedContent() throws Exception {
+    final File dir = createDir();
+    try {
+      final File topologyDir = new File(dir, "topologies");
+      topologyDir.mkdirs();
+      final DefaultTopologyService topologyService = createRawTopologyService(topologyDir, false);
+      CollectAppender.queue.clear();
+
+      assertInvalid(topologyService, "audited", "<!DOCTYPE foo [<!ENTITY x \"y\">]><topology/>");
+
+      final boolean audited = CollectAppender.queue.stream()
+          .map(LogEvent::getContextData)
+          .anyMatch(data -> "audited".equals(data.getValue(AuditConstants.MDC_RESOURCE_NAME_KEY))
+              && Action.DEPLOY.equals(data.getValue(AuditConstants.MDC_ACTION_KEY))
+              && ActionOutcome.FAILURE.equals(data.getValue(AuditConstants.MDC_OUTCOME_KEY)));
+      assertTrue("a rejected deploy must be audited as a failure", audited);
+
+      CollectAppender.queue.clear();
+      topologyService.deployTopologyContent("audited", RAW_TOPOLOGY);
+      final boolean successAudited = CollectAppender.queue.stream()
+          .map(LogEvent::getContextData)
+          .anyMatch(data -> "audited".equals(data.getValue(AuditConstants.MDC_RESOURCE_NAME_KEY))
+              && ActionOutcome.SUCCESS.equals(data.getValue(AuditConstants.MDC_OUTCOME_KEY)));
+      assertFalse("the deploy outcome is audited by the gateway, not when the file is written", successAudited);
+    } finally {
+      FileUtils.deleteQuietly(dir);
+    }
+  }
+
+  private void assertInvalid(DefaultTopologyService topologyService, String name, String content) throws IOException {
+    try {
+      topologyService.deployTopologyContent(name, content);
+      fail("Expected InvalidTopologyException for " + name);
+    } catch (InvalidTopologyException e) {
+      assertFalse(e.getErrors().isEmpty());
     }
   }
 

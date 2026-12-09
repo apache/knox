@@ -951,6 +951,206 @@ public class GatewayAdminTopologyFuncTest {
     LOG_EXIT();
   }
 
+  private static final String V2_TOPOLOGY =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+      "<!-- stored exactly as sent -->\n" +
+      "<topology>\n" +
+      "    <gateway>\n" +
+      "        <provider>\n" +
+      "            <role>authentication</role>\n" +
+      "            <name>Anonymous</name>\n" +
+      "            <enabled>true</enabled>\n" +
+      "        </provider>\n" +
+      "        <provider>\n" +
+      "            <role>identity-assertion</role>\n" +
+      "            <name>Default</name>\n" +
+      "            <enabled>true</enabled>\n" +
+      "        </provider>\n" +
+      "    </gateway>\n" +
+      "    <service>\n" +
+      "        <role>WEBHDFS</role>\n" +
+      "        <url>http://localhost:50070/webhdfs</url>\n" +
+      "        <dispatch>\n" +
+      "            <use-two-way-ssl>false</use-two-way-ssl>\n" +
+      "        </dispatch>\n" +
+      "    </service>\n" +
+      "</topology>\n";
+
+  @Test( timeout = TestUtils.LONG_TIMEOUT )
+  public void testV2TopologyLifecycle() throws Exception {
+    LOG_ENTER();
+
+    String username = "admin";
+    String password = "admin-password";
+    String url = clusterUrl + "/api/v2/topologies/test-v2";
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .contentType(MediaType.APPLICATION_XML)
+        .body(V2_TOPOLOGY)
+        .then()
+        .statusCode(HttpStatus.SC_CREATED)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body("name", equalTo("test-v2"))
+        .body("changed", equalTo(true))
+        .body("deployment.status", equalTo("DEPLOYED"))
+        .when().put(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_OK)
+        .contentType(MediaType.APPLICATION_XML)
+        .body(equalTo(V2_TOPOLOGY))
+        .when().get(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .contentType(MediaType.APPLICATION_XML)
+        .body(V2_TOPOLOGY)
+        .then()
+        .statusCode(HttpStatus.SC_OK)
+        .body("changed", equalTo(false))
+        .body("deployment.status", equalTo("DEPLOYED"))
+        .when().put(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .header("Accept", MediaType.APPLICATION_JSON)
+        .then()
+        .statusCode(HttpStatus.SC_OK)
+        .body("topology.name", equalTo("test-v2"))
+        .when().get(clusterUrl + "/api/v1/topologies/test-v2");
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_NO_CONTENT)
+        .when().delete(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_NOT_FOUND)
+        .when().get(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_NOT_FOUND)
+        .when().delete(url);
+
+    LOG_EXIT();
+  }
+
+  @Test( timeout = TestUtils.LONG_TIMEOUT )
+  public void testV2PutTopologyReportsFailedDeployment() throws Exception {
+    LOG_ENTER();
+
+    String username = "admin";
+    String password = "admin-password";
+    String url = clusterUrl + "/api/v2/topologies/test-v2-no-providers";
+    String noProviders =
+        "<topology>\n" +
+        "    <service>\n" +
+        "        <role>WEBHDFS</role>\n" +
+        "        <url>http://localhost:50070/webhdfs</url>\n" +
+        "    </service>\n" +
+        "</topology>\n";
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .contentType(MediaType.APPLICATION_XML)
+        .body(noProviders)
+        .then()
+        .statusCode(HttpStatus.SC_UNPROCESSABLE_ENTITY)
+        .body("deployment.status", equalTo("FAILED"))
+        .body("deployment.error", containsString("No providers"))
+        .when().put(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_NO_CONTENT)
+        .when().delete(url);
+
+    LOG_EXIT();
+  }
+
+  @Test( timeout = TestUtils.LONG_TIMEOUT )
+  public void testV2PutTopologyReportsFailedContextStart() throws Exception {
+    LOG_ENTER();
+
+    String username = "admin";
+    String password = "admin-password";
+    String url = clusterUrl + "/api/v2/topologies/test-v2-bad-realm";
+    String badRealm = V2_TOPOLOGY.replace(
+        "            <name>Anonymous</name>\n            <enabled>true</enabled>\n",
+        "            <name>ShiroProvider</name>\n            <enabled>true</enabled>\n" +
+        "            <param><name>main.ldapRealm</name><value>org.example.DoesNotExist</value></param>\n" +
+        "            <param><name>urls./**</name><value>authcBasic</value></param>\n");
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .contentType(MediaType.APPLICATION_XML)
+        .body(badRealm)
+        .then()
+        .statusCode(HttpStatus.SC_UNPROCESSABLE_ENTITY)
+        .body("deployment.status", equalTo("FAILED"))
+        .body("deployment.error", containsString("org.example.DoesNotExist"))
+        .when().put(url);
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_NO_CONTENT)
+        .when().delete(url);
+
+    LOG_EXIT();
+  }
+
+  @Test( timeout = TestUtils.LONG_TIMEOUT )
+  public void testV2PutTopologyRejectsInvalidContent() throws Exception {
+    LOG_ENTER();
+
+    String username = "admin";
+    String password = "admin-password";
+    String url = clusterUrl + "/api/v2/topologies/test-v2-invalid";
+    String xxe =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+        "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/hosts\"> ]>\n" +
+        V2_TOPOLOGY.substring(V2_TOPOLOGY.indexOf("<topology>")).replace("Anonymous", "&xxe;");
+
+    for (String body : Arrays.asList(xxe, "<topology><gateway>", "<other/>")) {
+      given()
+          .auth().preemptive().basic(username, password)
+          .contentType(MediaType.APPLICATION_XML)
+          .body(body)
+          .then()
+          .statusCode(HttpStatus.SC_BAD_REQUEST)
+          .body("errors", not(nullValue()))
+          .when().put(url);
+    }
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .contentType(MediaType.APPLICATION_XML)
+        .body(V2_TOPOLOGY)
+        .then()
+        .statusCode(HttpStatus.SC_BAD_REQUEST)
+        .when().put(clusterUrl + "/api/v2/topologies/test-v2-invalid.xml");
+
+    assertFalse(new File(config.getGatewayTopologyDir(), "test-v2-invalid.xml").exists());
+
+    given()
+        .auth().preemptive().basic(username, password)
+        .then()
+        .statusCode(HttpStatus.SC_FORBIDDEN)
+        .when().delete(clusterUrl + "/api/v2/topologies/admin");
+
+    LOG_EXIT();
+  }
+
   @Test( timeout = TestUtils.LONG_TIMEOUT )
   public void testPutServiceDefinitionWithEntityInjection() throws Exception {
     LOG_ENTER();

@@ -131,6 +131,10 @@ limitations under the License.
         <name>gateway.strict.transport.option</name>
         <value>max-age=300; includeSubDomains</value>
     </property>
+    <property>
+        <name>gateway.health.check.topologies</name>
+        <value>health,knoxldap,topologies-v2-probe</value>
+    </property>
 
     <!-- KnoxLDAP Service Configuration -->
     <property>

@@ -41,6 +41,9 @@ import org.apache.knox.gateway.services.GatewayServices;
 import org.apache.knox.gateway.services.ServiceLifecycleException;
 import org.apache.knox.gateway.services.ServiceType;
 import org.apache.knox.gateway.services.security.AliasService;
+import org.apache.knox.gateway.services.topology.InvalidTopologyException;
+import org.apache.knox.gateway.services.topology.TopologyContentDeployment;
+import org.apache.knox.gateway.services.topology.TopologyDeploymentStatus;
 import org.apache.knox.gateway.services.topology.TopologyService;
 import org.apache.knox.gateway.services.topology.monitor.DescriptorsMonitor;
 import org.apache.knox.gateway.services.topology.monitor.SharedProviderConfigMonitor;
@@ -61,18 +64,26 @@ import org.apache.knox.gateway.topology.simple.SimpleDescriptorFactory;
 import org.apache.knox.gateway.topology.validation.TopologyValidator;
 import org.apache.knox.gateway.util.ServiceDefinitionsLoader;
 import org.apache.knox.gateway.util.TopologyUtils;
+import org.apache.knox.gateway.util.XmlUtils;
 
 import org.eclipse.persistence.jaxb.JAXBContextFactory;
 import org.eclipse.persistence.jaxb.JAXBContextProperties;
+import org.w3c.dom.Document;
+import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 
 import jakarta.xml.bind.JAXBContext;
 import jakarta.xml.bind.JAXBException;
 import jakarta.xml.bind.Marshaller;
+import javax.xml.parsers.ParserConfigurationException;
 import java.io.File;
 import java.io.FileFilter;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -85,13 +96,19 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public class DefaultTopologyService extends FileAlterationListenerAdaptor implements TopologyService, TopologyMonitor,
     TopologyProvider, FileFilter, FileAlterationListener, ServiceDefinitionChangeListener, GatewayConfigChangeListener {
 
   private static final JAXBContext jaxbContext = getJAXBContext();
   private static final String TOPOLOGY_CLOSING_XML_ELEMENT = "</topology>";
-  private static final String REDEPLOY_TIME_TEMPLATE = "   <redeployTime>%d</redeployTime>\n" + TOPOLOGY_CLOSING_XML_ELEMENT;
+  private static final String REDEPLOY_TIME_TEMPLATE = "   <redeployTime>%d</redeployTime>\n";
+  private static final Pattern REDEPLOY_TIME_PATTERN =
+      Pattern.compile("[ \\t]*<redeployTime(?:\\s[^>]*)?>[^<]*</redeployTime\\s*>(?:\\r?\\n)?");
+  private static final Pattern NON_MARKUP_PATTERN = Pattern.compile("<!--.*?-->|<!\\[CDATA\\[.*?]]>|<\\?.*?\\?>", Pattern.DOTALL);
 
   private static final Auditor auditor = AuditServiceFactory.getAuditService().getAuditor(
     AuditConstants.DEFAULT_AUDITOR_NAME, AuditConstants.KNOX_SERVICE_NAME,
@@ -191,10 +208,7 @@ public class DefaultTopologyService extends FileAlterationListenerAdaptor implem
       // This change is: updating a new XML element called redeployTime
       try {
         final String currentTopologyContent = FileUtils.readFileToString(topologyFile, StandardCharsets.UTF_8);
-        String updated = currentTopologyContent.replaceAll("^*<redeployTime>.*", "");
-
-        //add the current timestamp
-        updated = updated.replace(TOPOLOGY_CLOSING_XML_ELEMENT, String.format(Locale.getDefault(), REDEPLOY_TIME_TEMPLATE, System.currentTimeMillis()));
+        final String updated = withRedeployTime(currentTopologyContent, System.currentTimeMillis());
 
         //save the updated content in the file
         FileUtils.write(topologyFile, updated, StandardCharsets.UTF_8);
@@ -206,6 +220,27 @@ public class DefaultTopologyService extends FileAlterationListenerAdaptor implem
       auditor.audit(Action.REDEPLOY, topology.getName(), ResourceType.TOPOLOGY, ActionOutcome.FAILURE);
       log.failedToRedeployTopology(topology.getName(), e);
     }
+  }
+
+  private static String withRedeployTime(String content, long redeployTime) throws IOException {
+    final StringBuilder updated = new StringBuilder(content);
+    final List<MatchResult> stale = REDEPLOY_TIME_PATTERN.matcher(maskNonMarkup(content)).results().collect(Collectors.toList());
+    for (int i = stale.size() - 1; i >= 0; i--) {
+      updated.delete(stale.get(i).start(), stale.get(i).end());
+    }
+    final int rootClose = maskNonMarkup(updated).lastIndexOf(TOPOLOGY_CLOSING_XML_ELEMENT);
+    if (rootClose < 0) {
+      throw new IOException("Could not find the closing tag of the topology root element");
+    }
+    updated.insert(rootClose, String.format(Locale.ROOT, REDEPLOY_TIME_TEMPLATE, redeployTime));
+    return updated.toString();
+  }
+
+  private static String maskNonMarkup(CharSequence content) {
+    final StringBuilder masked = new StringBuilder(content);
+    NON_MARKUP_PATTERN.matcher(content).results()
+        .forEach(m -> masked.replace(m.start(), m.end(), "\0".repeat(m.end() - m.start())));
+    return masked.toString();
   }
 
   private List<TopologyEvent> createChangeEvents(
@@ -335,6 +370,93 @@ public class DefaultTopologyService extends FileAlterationListenerAdaptor implem
       log.failedToDeployTopology(t.getName(), e);
     }
     reloadTopologies();
+  }
+
+  @Override
+  public synchronized TopologyContentDeployment deployTopologyContent(String name, String content)
+      throws InvalidTopologyException, IOException {
+    try {
+      return writeTopologyContent(name, content);
+    } catch (InvalidTopologyException | IOException e) {
+      auditor.audit(Action.DEPLOY, name, ResourceType.TOPOLOGY, ActionOutcome.FAILURE);
+      log.failedToDeployTopology(name, e);
+      throw e;
+    }
+  }
+
+  private TopologyContentDeployment writeTopologyContent(String name, String content)
+      throws InvalidTopologyException, IOException {
+    if (content == null || content.trim().isEmpty()) {
+      throw new InvalidTopologyException("Topology content is empty");
+    }
+
+    final File topology = new File(topologiesDirectory, name + ".xml");
+    final Path managedDir = topologiesDirectory.getCanonicalFile().toPath();
+    if (!managedDir.equals(topology.getCanonicalFile().getParentFile().toPath())) {
+      throw new InvalidTopologyException("Invalid topology name: " + name);
+    }
+
+    checkTopologyContent(content);
+
+    final boolean created = !topology.exists();
+    if (!created && content.equals(FileUtils.readFileToString(topology, StandardCharsets.UTF_8))) {
+      return new TopologyContentDeployment(false, false, schemaWarnings(topology.toPath()));
+    }
+
+    final Path temp = Files.createTempFile(managedDir, name + ".", ".xml.temp");
+    try {
+      Files.write(temp, content.getBytes(StandardCharsets.UTF_8));
+      final List<String> warnings = new ArrayList<>(schemaWarnings(temp));
+      Files.move(temp, topology.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      reloadTopologies();
+      if (getTopologies().stream().noneMatch(t -> name.equals(t.getName()))) {
+        warnings.add("The topology was written but could not be loaded; see the gateway log");
+      }
+      return new TopologyContentDeployment(created, true, warnings);
+    } finally {
+      deleteTempFile(temp);
+    }
+  }
+
+  private List<String> schemaWarnings(Path file) throws InvalidTopologyException {
+    final TopologyValidator validator = new TopologyValidator(file.toString());
+    if (validator.validateTopology()) {
+      return Collections.emptyList();
+    }
+    final List<String> errors = new ArrayList<>(validator.getTopologyErrors());
+    if (config != null && config.isTopologyValidationEnabled()) {
+      throw new InvalidTopologyException(errors);
+    }
+    return errors;
+  }
+
+  private static void deleteTempFile(Path temp) {
+    try {
+      Files.deleteIfExists(temp);
+    } catch (IOException e) {
+      log.failedToDeleteTopologyTempFile(temp.toString(), e);
+    }
+  }
+
+  @Override
+  public TopologyDeploymentStatus getDeploymentStatus(String topologyName) {
+    final GatewayServices services = GatewayServer.getGatewayServices();
+    final GatewayStatusService statusService = services == null ? null : services.getService(ServiceType.GATEWAY_STATUS_SERVICE);
+    return statusService == null ? TopologyDeploymentStatus.unknown() : statusService.getDeploymentStatus(topologyName);
+  }
+
+  private void checkTopologyContent(String content) throws InvalidTopologyException {
+    try {
+      final Document document = XmlUtils.readXml(new InputSource(new StringReader(content)));
+      if (!"topology".equals(document.getDocumentElement().getNodeName())) {
+        throw new InvalidTopologyException("The root element must be <topology>");
+      }
+      if (parse(content) == null) {
+        throw new InvalidTopologyException("Topology content could not be parsed");
+      }
+    } catch (SAXException | ParserConfigurationException | IOException e) {
+      throw new InvalidTopologyException("Invalid topology XML: " + e.getMessage());
+    }
   }
 
   @Override
