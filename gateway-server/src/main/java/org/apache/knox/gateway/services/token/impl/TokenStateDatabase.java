@@ -80,32 +80,49 @@ public class TokenStateDatabase extends KnoxDatabase {
     try (Connection connection = dataSource.getConnection()) {
       final boolean previousAutoCommit = connection.getAutoCommit();
       connection.setAutoCommit(false);
+      final boolean added;
       try {
-        try (PreparedStatement addTokenStatement = connection.prepareStatement(ADD_TOKEN_SQL)) {
-          setAddTokenParameters(addTokenStatement, tokenId, issueTime, expiration, maxLifetimeDuration);
-          if (addTokenStatement.executeUpdate() != 1) {
-            connection.rollback();
-            return false;
-          }
+        added = addTokenWithMetadata(connection, tokenId, issueTime, expiration, maxLifetimeDuration, metadataMap);
+      } catch (SQLException | RuntimeException e) {
+        // A failing rollback or autocommit reset (e.g. on a broken connection) must not replace the
+        // original error: callers rely on it, e.g. to report a unique key violation as such
+        try {
+          connection.rollback();
+        } catch (SQLException rollbackError) {
+          e.addSuppressed(rollbackError);
         }
-        if (!metadataMap.isEmpty()) {
-          try (PreparedStatement addMetadataStatement = connection.prepareStatement(ADD_METADATA_SQL)) {
-            for (Map.Entry<String, String> metadata : metadataMap.entrySet()) {
-              setAddMetadataParameters(addMetadataStatement, tokenId, metadata.getKey(), metadata.getValue());
-              addMetadataStatement.addBatch();
-            }
-            addMetadataStatement.executeBatch();
-          }
+        try {
+          connection.setAutoCommit(previousAutoCommit);
+        } catch (SQLException autoCommitError) {
+          e.addSuppressed(autoCommitError);
         }
-        connection.commit();
-        return true;
-      } catch (SQLException e) {
-        connection.rollback();
         throw e;
-      } finally {
-        connection.setAutoCommit(previousAutoCommit);
+      }
+      connection.setAutoCommit(previousAutoCommit);
+      return added;
+    }
+  }
+
+  private static boolean addTokenWithMetadata(Connection connection, String tokenId, long issueTime, long expiration, long maxLifetimeDuration,
+                                              Map<String, String> metadataMap) throws SQLException {
+    try (PreparedStatement addTokenStatement = connection.prepareStatement(ADD_TOKEN_SQL)) {
+      setAddTokenParameters(addTokenStatement, tokenId, issueTime, expiration, maxLifetimeDuration);
+      if (addTokenStatement.executeUpdate() != 1) {
+        connection.rollback();
+        return false;
       }
     }
+    if (!metadataMap.isEmpty()) {
+      try (PreparedStatement addMetadataStatement = connection.prepareStatement(ADD_METADATA_SQL)) {
+        for (Map.Entry<String, String> metadata : metadataMap.entrySet()) {
+          setAddMetadataParameters(addMetadataStatement, tokenId, metadata.getKey(), metadata.getValue());
+          addMetadataStatement.addBatch();
+        }
+        addMetadataStatement.executeBatch();
+      }
+    }
+    connection.commit();
+    return true;
   }
 
   private static void setAddTokenParameters(PreparedStatement addTokenStatement, String tokenId, long issueTime, long expiration, long maxLifetimeDuration) throws SQLException {

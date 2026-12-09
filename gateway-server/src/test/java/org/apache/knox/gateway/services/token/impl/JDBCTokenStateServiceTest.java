@@ -37,6 +37,8 @@ import org.junit.ClassRule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -52,6 +54,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+
+import javax.sql.DataSource;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertEquals;
@@ -371,6 +375,47 @@ public class JDBCTokenStateServiceTest {
     assertEquals(issueTime + 1000, jdbcTokenStateService.getTokenExpiration(tokenId));
     assertEquals("originalUser", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.USER_NAME)));
     assertEquals("original comment", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.COMMENT)));
+  }
+
+  @Test
+  public void testFailedRollbackDoesNotHideTokenAlreadyExists() throws Exception {
+    truncateDatabase();
+    final String tokenId = "duplicate-token-failed-rollback";
+    final long issueTime = System.currentTimeMillis();
+    jdbcTokenStateService.addToken(tokenId, issueTime, issueTime + 1000, 1000, new TokenMetadata("originalUser"));
+
+    final TokenStateDatabase originalTokenDatabase = (TokenStateDatabase) FieldUtils.readField(jdbcTokenStateService, "tokenDatabase", true);
+    final SQLException rollbackError = new SQLException("rollback failed");
+    FieldUtils.writeField(jdbcTokenStateService, "tokenDatabase", new TokenStateDatabase(getFailingRollbackDataSource(rollbackError), DatabaseType.H2.type()), true);
+    try {
+      final TokenAlreadyExistsException e = assertThrows(TokenAlreadyExistsException.class,
+          () -> jdbcTokenStateService.addToken(tokenId, issueTime, issueTime + 2000, 2000, new TokenMetadata("otherUser")));
+      // the unique key violation is reported, and the rollback error is attached to it rather than replacing it
+      final Throwable[] suppressed = e.getCause().getSuppressed();
+      assertEquals(1, suppressed.length);
+      assertEquals(rollbackError, suppressed[0]);
+    } finally {
+      FieldUtils.writeField(jdbcTokenStateService, "tokenDatabase", originalTokenDatabase, true);
+    }
+  }
+
+  private static DataSource getFailingRollbackDataSource(SQLException rollbackError) {
+    return (DataSource) Proxy.newProxyInstance(DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, (dataSourceProxy, dataSourceMethod, dataSourceArgs) -> {
+      if (!"getConnection".equals(dataSourceMethod.getName())) {
+        throw new UnsupportedOperationException(dataSourceMethod.getName());
+      }
+      final Connection connection = getConnection();
+      return Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (connectionProxy, method, args) -> {
+        if ("rollback".equals(method.getName())) {
+          throw rollbackError;
+        }
+        try {
+          return method.invoke(connection, args);
+        } catch (InvocationTargetException e) {
+          throw e.getCause();
+        }
+      });
+    });
   }
 
   @Test
