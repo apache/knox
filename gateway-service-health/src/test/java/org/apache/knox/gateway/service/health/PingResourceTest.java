@@ -106,7 +106,8 @@ public class PingResourceTest {
 
   private static void assertResponse(Response response, int status, String body) {
     Assert.assertEquals(status, response.getStatus());
-    Assert.assertEquals(body, response.getEntity());
+    Assert.assertEquals(body + System.lineSeparator(), response.getEntity());
+    Assert.assertEquals("text/plain;charset=iso-8859-1", response.getHeaderString("Content-Type"));
     Assert.assertEquals("must-revalidate,no-cache,no-store", response.getHeaderString("Cache-Control"));
   }
 }
