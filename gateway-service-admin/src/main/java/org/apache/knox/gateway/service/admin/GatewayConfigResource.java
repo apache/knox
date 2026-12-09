@@ -17,8 +17,6 @@
  */
 package org.apache.knox.gateway.service.admin;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectWriter;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import io.swagger.annotations.ApiParam;
@@ -30,8 +28,10 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import org.apache.knox.gateway.config.GatewayConfig;
+import org.apache.knox.gateway.i18n.GatewaySpiMessages;
+import org.apache.knox.gateway.i18n.messages.MessagesFactory;
+import org.apache.knox.gateway.util.JsonUtils;
 
-import java.io.IOException;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,7 +44,7 @@ import static jakarta.ws.rs.core.MediaType.APPLICATION_JSON;
 @Path("/api/v1")
 public class GatewayConfigResource {
 
-  private static final ObjectWriter WRITER = new ObjectMapper().writerWithDefaultPrettyPrinter();
+  private static final GatewaySpiMessages log = MessagesFactory.get(GatewaySpiMessages.class);
 
   @Context
   private HttpServletRequest request;
@@ -58,17 +58,24 @@ public class GatewayConfigResource {
     final GatewayConfig config =
         (GatewayConfig) request.getServletContext().getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE);
     if (config == null) {
+      log.gatewayConfigNotAvailable();
       return Response.status(Response.Status.INTERNAL_SERVER_ERROR).build();
     }
     final Set<String> requested = parseNames(names);
+    final Map<String, String> properties;
     try {
-      final Map<String, String> properties = requested.isEmpty() && names != null && !names.isEmpty()
+      properties = requested.isEmpty() && names != null && !names.isEmpty()
           ? Collections.emptyMap()
           : config.getQueryableConfigs(requested);
-      return Response.ok(WRITER.writeValueAsString(Collections.singletonMap("properties", properties)), APPLICATION_JSON).build();
-    } catch (IOException | RuntimeException e) {
+    } catch (RuntimeException e) {
+      log.failedToQueryGatewayConfig(e);
       return Response.status(Response.Status.INTERNAL_SERVER_ERROR).build();
     }
+    final String json = JsonUtils.renderAsJsonString(Collections.singletonMap("properties", properties), true);
+    if (json == null) {
+      return Response.status(Response.Status.INTERNAL_SERVER_ERROR).build();
+    }
+    return Response.ok(json, APPLICATION_JSON).build();
   }
 
   static Set<String> parseNames(List<String> names) {

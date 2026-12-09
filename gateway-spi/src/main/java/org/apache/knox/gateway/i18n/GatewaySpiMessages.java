@@ -120,4 +120,10 @@ public interface GatewaySpiMessages {
 
   @Message(level=MessageLevel.ERROR, text="No proxy user or group configuration exists.")
   void noProxyUserOrGroupConfigExists();
+
+  @Message(level = MessageLevel.ERROR, text = "Gateway configuration is not available in the servlet context")
+  void gatewayConfigNotAvailable();
+
+  @Message(level = MessageLevel.ERROR, text = "Failed to query gateway configuration: {0}")
+  void failedToQueryGatewayConfig(@StackTrace(level = MessageLevel.DEBUG) Exception e);
 }
