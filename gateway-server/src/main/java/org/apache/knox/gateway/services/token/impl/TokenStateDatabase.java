@@ -67,12 +67,52 @@ public class TokenStateDatabase extends KnoxDatabase {
 
   boolean addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration) throws SQLException {
     try (Connection connection = dataSource.getConnection(); PreparedStatement addTokenStatement = connection.prepareStatement(ADD_TOKEN_SQL)) {
-      addTokenStatement.setString(1, tokenId);
-      addTokenStatement.setLong(2, issueTime);
-      addTokenStatement.setLong(3, expiration);
-      addTokenStatement.setLong(4, maxLifetimeDuration < 0 ? maxLifetimeDuration : issueTime + maxLifetimeDuration);
+      setAddTokenParameters(addTokenStatement, tokenId, issueTime, expiration, maxLifetimeDuration);
       return addTokenStatement.executeUpdate() == 1;
     }
+  }
+
+  /**
+   * Inserts a new token and all of its metadata in a single transaction, using one connection and a
+   * batched insert for the metadata. Either the token and all of its metadata are stored, or none of them.
+   */
+  boolean addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration, Map<String, String> metadataMap) throws SQLException {
+    try (Connection connection = dataSource.getConnection()) {
+      final boolean previousAutoCommit = connection.getAutoCommit();
+      connection.setAutoCommit(false);
+      try {
+        try (PreparedStatement addTokenStatement = connection.prepareStatement(ADD_TOKEN_SQL)) {
+          setAddTokenParameters(addTokenStatement, tokenId, issueTime, expiration, maxLifetimeDuration);
+          if (addTokenStatement.executeUpdate() != 1) {
+            connection.rollback();
+            return false;
+          }
+        }
+        if (!metadataMap.isEmpty()) {
+          try (PreparedStatement addMetadataStatement = connection.prepareStatement(ADD_METADATA_SQL)) {
+            for (Map.Entry<String, String> metadata : metadataMap.entrySet()) {
+              setAddMetadataParameters(addMetadataStatement, tokenId, metadata.getKey(), metadata.getValue());
+              addMetadataStatement.addBatch();
+            }
+            addMetadataStatement.executeBatch();
+          }
+        }
+        connection.commit();
+        return true;
+      } catch (SQLException e) {
+        connection.rollback();
+        throw e;
+      } finally {
+        connection.setAutoCommit(previousAutoCommit);
+      }
+    }
+  }
+
+  private static void setAddTokenParameters(PreparedStatement addTokenStatement, String tokenId, long issueTime, long expiration, long maxLifetimeDuration) throws SQLException {
+    addTokenStatement.setString(1, tokenId);
+    addTokenStatement.setLong(2, issueTime);
+    addTokenStatement.setLong(3, expiration);
+    addTokenStatement.setLong(4, maxLifetimeDuration < 0 ? maxLifetimeDuration : issueTime + maxLifetimeDuration);
   }
 
   boolean removeToken(String tokenId) throws SQLException {
@@ -139,7 +179,7 @@ public class TokenStateDatabase extends KnoxDatabase {
 
   boolean updateMetadata(String tokenId, String metadataName, String metadataValue) throws SQLException {
     try (Connection connection = dataSource.getConnection(); PreparedStatement updateMetadataStatement = connection.prepareStatement(UPDATE_METADATA_SQL)) {
-      updateMetadataStatement.setString(1, metadataName.equals(TokenMetadata.PASSCODE) ? Base64.encodeBase64String(metadataValue.getBytes(UTF_8)) : metadataValue);
+      updateMetadataStatement.setString(1, encodeMetadata(metadataName, metadataValue));
       updateMetadataStatement.setString(2, tokenId);
       updateMetadataStatement.setString(3, metadataName);
       return updateMetadataStatement.executeUpdate() == 1;
@@ -148,11 +188,19 @@ public class TokenStateDatabase extends KnoxDatabase {
 
   boolean addMetadata(String tokenId, String metadataName, String metadataValue) throws SQLException {
     try (Connection connection = dataSource.getConnection(); PreparedStatement addMetadataStatement = connection.prepareStatement(ADD_METADATA_SQL)) {
-      addMetadataStatement.setString(1, tokenId);
-      addMetadataStatement.setString(2, metadataName);
-      addMetadataStatement.setString(3, metadataName.equals(TokenMetadata.PASSCODE) ? Base64.encodeBase64String(metadataValue.getBytes(UTF_8)) : metadataValue);
+      setAddMetadataParameters(addMetadataStatement, tokenId, metadataName, metadataValue);
       return addMetadataStatement.executeUpdate() == 1;
     }
+  }
+
+  private static void setAddMetadataParameters(PreparedStatement addMetadataStatement, String tokenId, String metadataName, String metadataValue) throws SQLException {
+    addMetadataStatement.setString(1, tokenId);
+    addMetadataStatement.setString(2, metadataName);
+    addMetadataStatement.setString(3, encodeMetadata(metadataName, metadataValue));
+  }
+
+  private static String encodeMetadata(String metadataName, String metadataValue) {
+    return metadataName.equals(TokenMetadata.PASSCODE) ? Base64.encodeBase64String(metadataValue.getBytes(UTF_8)) : metadataValue;
   }
 
   TokenMetadata getTokenMetadata(String tokenId) throws SQLException {

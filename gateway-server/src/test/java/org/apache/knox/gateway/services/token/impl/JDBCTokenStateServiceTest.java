@@ -27,6 +27,7 @@ import org.apache.knox.gateway.services.security.AliasService;
 import org.apache.knox.gateway.services.security.token.KnoxToken;
 import org.apache.knox.gateway.services.security.token.TokenAlreadyExistsException;
 import org.apache.knox.gateway.services.security.token.TokenMetadata;
+import org.apache.knox.gateway.services.security.token.TokenStateServiceException;
 import org.apache.knox.gateway.services.security.token.UnknownTokenException;
 import org.apache.knox.gateway.services.security.token.impl.TokenMAC;
 import org.easymock.EasyMock;
@@ -44,6 +45,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +56,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -62,6 +65,7 @@ public class JDBCTokenStateServiceTest {
   public static final String USERNAME = "SA";
   public static final String PASSWORD = "";
   private static final String GET_TOKENS_COUNT_SQL = "SELECT count(*) FROM " + TokenStateDatabase.TOKENS_TABLE_NAME;
+  private static final String GET_TOKEN_METADATA_COUNT_SQL = "SELECT count(*) FROM " + TokenStateDatabase.TOKEN_METADATA_TABLE_NAME;
   private static final String TRUNCATE_KNOX_TOKENS_SQL = "DELETE FROM " + TokenStateDatabase.TOKENS_TABLE_NAME;
   private static final String TRUNCATE_KNOX_TOKEN_METADATA_SQL = "DELETE FROM " + TokenStateDatabase.TOKEN_METADATA_TABLE_NAME;
 
@@ -304,6 +308,69 @@ public class JDBCTokenStateServiceTest {
     //remove and get -> expect UnknownTokenException
     jdbcTokenStateService.removeToken(tokenId);
     jdbcTokenStateService.getTokenMetadata(tokenId);
+  }
+
+  @Test
+  public void testAddTokenWithMetadata() throws Exception {
+    final String tokenId = UUID.randomUUID().toString();
+    final long issueTime = System.currentTimeMillis();
+    final long maxLifetimeDuration = 1000;
+    final long expiration = issueTime + maxLifetimeDuration;
+    final String passcodeMac = tokenMAC.hash(tokenId, issueTime, "sampleUser", UUID.randomUUID().toString());
+    final TokenMetadata tokenMetadata = new TokenMetadata("sampleUser", "my test comment", false);
+    tokenMetadata.setPasscode(passcodeMac);
+    tokenMetadata.add("blankMetadata", " ");
+    jdbcTokenStateService.addToken(tokenId, issueTime, expiration, maxLifetimeDuration, tokenMetadata);
+
+    assertEquals(expiration, getLongTokenAttributeFromDatabase(tokenId, TokenStateDatabase.GET_TOKEN_EXPIRATION_SQL));
+    assertEquals(issueTime + maxLifetimeDuration, getLongTokenAttributeFromDatabase(tokenId, TokenStateDatabase.GET_MAX_LIFETIME_SQL));
+    assertEquals("sampleUser", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.USER_NAME)));
+    assertEquals("my test comment", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.COMMENT)));
+    assertEquals("false", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.ENABLED)));
+    final String storedPasscodeInDb = new String(Base64.decodeBase64(getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.PASSCODE))), UTF_8);
+    assertEquals(passcodeMac, storedPasscodeInDb);
+    // blank values are not stored (same as addMetadata)
+    assertNull(getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql("blankMetadata")));
+
+    final TokenMetadata storedMetadata = jdbcTokenStateService.getTokenMetadata(tokenId);
+    assertEquals("sampleUser", storedMetadata.getUserName());
+    assertFalse(storedMetadata.isEnabled());
+    assertEquals(passcodeMac, storedMetadata.getPasscode());
+  }
+
+  @Test
+  public void testAddTokenWithMetadataIsAtomic() throws Exception {
+    truncateDatabase();
+    final String tokenId = UUID.randomUUID().toString();
+    final long issueTime = System.currentTimeMillis();
+    final TokenMetadata tokenMetadata = new TokenMetadata("sampleUser");
+    // md_name is varchar(32): this entry makes the metadata insert fail after the token row was inserted
+    tokenMetadata.add(String.join("", Collections.nCopies(40, "x")), "value");
+
+    assertThrows(TokenStateServiceException.class,
+        () -> jdbcTokenStateService.addToken(tokenId, issueTime, issueTime + 1000, 1000, tokenMetadata));
+
+    // the whole insert is rolled back: neither the token nor any of its metadata is stored
+    assertEquals(0, getLongTokenAttributeFromDatabase(null, GET_TOKENS_COUNT_SQL));
+    assertEquals(0, getLongTokenAttributeFromDatabase(null, GET_TOKEN_METADATA_COUNT_SQL));
+    assertThrows(UnknownTokenException.class, () -> jdbcTokenStateService.getTokenExpiration(tokenId));
+  }
+
+  @Test
+  public void testAddDuplicateTokenIdWithMetadataThrowsTokenAlreadyExists() throws Exception {
+    truncateDatabase();
+    final String tokenId = "duplicate-token-with-metadata";
+    final long issueTime = System.currentTimeMillis();
+    jdbcTokenStateService.addToken(tokenId, issueTime, issueTime + 1000, 1000, new TokenMetadata("originalUser", "original comment"));
+
+    assertThrows(TokenAlreadyExistsException.class,
+        () -> jdbcTokenStateService.addToken(tokenId, issueTime, issueTime + 2000, 2000, new TokenMetadata("otherUser", "other comment")));
+
+    // the original token and its metadata are left untouched
+    assertEquals(1, getLongTokenAttributeFromDatabase(null, GET_TOKENS_COUNT_SQL));
+    assertEquals(issueTime + 1000, jdbcTokenStateService.getTokenExpiration(tokenId));
+    assertEquals("originalUser", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.USER_NAME)));
+    assertEquals("original comment", getStringTokenAttributeFromDatabase(tokenId, getSelectMetadataSql(TokenMetadata.COMMENT)));
   }
 
   @Test

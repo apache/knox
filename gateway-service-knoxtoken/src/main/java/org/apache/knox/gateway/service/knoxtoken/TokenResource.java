@@ -1183,8 +1183,6 @@ public class TokenResource {
   protected void persistTokenDetails(ResponseMap result, long issueTime, long expires, String userName, String createdBy) {
     // Optional token store service persistence
     if (tokenStateService != null) {
-      tokenStateService.addToken(result.tokenId, issueTime, expires,
-                                 maxTokenLifetime.orElse(tokenStateService.getDefaultMaxLifetimeDuration()));
       final String comment = request.getParameter(COMMENT);
       final TokenMetadata tokenMetadata = new TokenMetadata(userName, StringUtils.isBlank(comment) ? null : comment);
       tokenMetadata.setPasscode(tokenMAC.hash(result.tokenId, issueTime, userName, result.passcode));
@@ -1192,7 +1190,9 @@ public class TokenResource {
       if (createdBy != null) {
         tokenMetadata.setCreatedBy(createdBy);
       }
-      tokenStateService.addMetadata(result.tokenId, tokenMetadata);
+      // store the token along with all of its metadata in one shot
+      tokenStateService.addToken(result.tokenId, issueTime, expires,
+                                 maxTokenLifetime.orElse(tokenStateService.getDefaultMaxLifetimeDuration()), tokenMetadata);
       log.storedToken(getTopologyName(), Tokens.getTokenDisplayText(result.accessToken), Tokens.getTokenIDDisplayText(result.tokenId));
     }
   }

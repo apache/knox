@@ -501,11 +501,10 @@ public class WebSSOResource {
     if (tokenStateService != null) {
       final String tokenId = TokenUtils.getTokenId(token);
       final long issueTime = System.currentTimeMillis();
-      tokenStateService.addToken(tokenId, issueTime, token.getExpiresDate().getTime(), tokenStateService.getDefaultMaxLifetimeDuration());
       final TokenMetadata tokenMetadata = new TokenMetadata(token.getSubject());
       tokenMetadata.markKnoxSsoCookie();
       tokenMetadata.useTokenNow();
-      tokenStateService.addMetadata(tokenId, tokenMetadata);
+      tokenStateService.addToken(tokenId, issueTime, token.getExpiresDate().getTime(), tokenStateService.getDefaultMaxLifetimeDuration(), tokenMetadata);
       LOGGER.storedToken(getTopologyName(), Tokens.getTokenDisplayText(token.toString()), Tokens.getTokenIDDisplayText(tokenId));
     }
   }

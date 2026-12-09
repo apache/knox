@@ -742,7 +742,6 @@ public class TokenResource extends PasscodeTokenResourceBase {
 
         if (tokenStateService != null) {
             final String tokenId = TokenUtils.getTokenId(refreshToken);
-            tokenStateService.addToken(tokenId, issueTime, expires, tokenStateService.getDefaultMaxLifetimeDuration());
             final TokenMetadata metadata = new TokenMetadata(refreshToken.getSubject());
             metadata.setType(TokenMetadataType.REFRESH_TOKEN);
             metadata.add("client_id", clientId);
@@ -758,7 +757,7 @@ public class TokenResource extends PasscodeTokenResourceBase {
             if (StringUtils.isNotBlank(clientAuthMethod)) {
                 metadata.add(CLIENT_AUTH_METHOD, clientAuthMethod);
             }
-            tokenStateService.addMetadata(tokenId, metadata);
+            tokenStateService.addToken(tokenId, issueTime, expires, tokenStateService.getDefaultMaxLifetimeDuration(), metadata);
         }
 
         return refreshToken.toString();

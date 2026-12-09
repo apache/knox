@@ -108,14 +108,32 @@ public class JDBCTokenStateService extends AbstractPersistentTokenStateService i
 
   @Override
   public void addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration) {
+    saveToken(tokenId, issueTime, expiration, maxLifetimeDuration, null);
+  }
+
+  /**
+   * Stores the new token and all of its (non-blank) metadata in one database transaction, instead of
+   * an insert for the token followed by an update-then-insert round trip for every metadata entry.
+   */
+  @Override
+  public void addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration, TokenMetadata metadata) {
+    saveToken(tokenId, issueTime, expiration, maxLifetimeDuration, metadata);
+  }
+
+  private void saveToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration, TokenMetadata metadata) {
     final String displayableTokenId = Tokens.getTokenIDDisplayText(tokenId);
     try {
-      final boolean added = tokenDatabase.addToken(tokenId, issueTime, expiration, maxLifetimeDuration);
+      final boolean added = metadata == null
+          ? tokenDatabase.addToken(tokenId, issueTime, expiration, maxLifetimeDuration)
+          : tokenDatabase.addToken(tokenId, issueTime, expiration, maxLifetimeDuration, getNonBlankMetadata(metadata));
       if (added) {
         log.savedTokenInDatabase(displayableTokenId);
 
         // add in-memory
         super.addToken(tokenId, issueTime, expiration, maxLifetimeDuration);
+        if (metadata != null) {
+          super.addMetadata(tokenId, metadata);
+        }
       } else {
         log.failedToSaveTokenInDatabase(displayableTokenId);
         throw new TokenStateServiceException("Failed to save token " + displayableTokenId + " in the database");
@@ -128,6 +146,12 @@ public class JDBCTokenStateService extends AbstractPersistentTokenStateService i
       log.errorSavingTokenInDatabase(displayableTokenId, e.getMessage(), e);
       throw new TokenStateServiceException("An error occurred while saving token " + displayableTokenId + " in the database", e);
     }
+  }
+
+  private static Map<String, String> getNonBlankMetadata(TokenMetadata metadata) {
+    return metadata.getMetadataMap().entrySet().stream()
+        .filter(metadataMapEntry -> StringUtils.isNotBlank(metadataMapEntry.getValue()))
+        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
   }
 
   @Override

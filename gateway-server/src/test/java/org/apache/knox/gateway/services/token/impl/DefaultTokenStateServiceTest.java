@@ -346,6 +346,40 @@ public class DefaultTokenStateServiceTest {
     assertEquals(tss.getTokenMetadata(tokenId).getPasscode(), passcode);
   }
 
+  @Test
+  public void testAddTokenWithMetadata() throws Exception {
+    final TokenStateService tss = createTokenStateService();
+    final String tokenId = UUID.randomUUID().toString();
+    final long issueTime = System.currentTimeMillis();
+    final TokenMetadata metadata = new TokenMetadata("testUser", "my comment", true);
+    metadata.setPasscode("myPasscode");
+    tss.addToken(tokenId, issueTime, issueTime + 1000, 1000, metadata);
+
+    assertEquals(issueTime, tss.getTokenIssueTime(tokenId));
+    assertEquals(issueTime + 1000, tss.getTokenExpiration(tokenId));
+    assertEquals("testUser", tss.getTokenMetadata(tokenId).getUserName());
+    assertEquals("my comment", tss.getTokenMetadata(tokenId).getComment());
+    assertTrue(tss.getTokenMetadata(tokenId).isEnabled());
+    assertEquals("myPasscode", tss.getTokenMetadata(tokenId).getPasscode());
+  }
+
+  @SuppressWarnings("PMD.JUnitUseExpected")
+  @Test
+  public void testAddTokenWithNullMetadata() throws Exception {
+    final TokenStateService tss = createTokenStateService();
+    final String tokenId = UUID.randomUUID().toString();
+    final long issueTime = System.currentTimeMillis();
+    tss.addToken(tokenId, issueTime, issueTime + 1000, 1000, null);
+
+    assertEquals(issueTime + 1000, tss.getTokenExpiration(tokenId));
+    try {
+      tss.getTokenMetadata(tokenId);
+      fail("Expected exception since there is no metadata for the token ID.");
+    } catch (UnknownTokenException e) {
+      // Expected
+    }
+  }
+
   protected static JWTToken createMockToken(final long expiration) {
     return createMockToken("abcD1234eFGHIJKLmnoPQRSTUVwXYz", expiration);
   }
