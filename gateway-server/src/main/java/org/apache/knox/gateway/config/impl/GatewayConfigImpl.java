@@ -36,6 +36,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +49,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.knox.gateway.GatewayMessages;
 import org.apache.knox.gateway.config.GatewayConfig;
+import org.apache.knox.gateway.config.QueryableConfigFilter;
 import org.apache.knox.gateway.dto.HomePageProfile;
 import org.apache.knox.gateway.fips.FipsUtils;
 import org.apache.knox.gateway.i18n.messages.MessagesFactory;
@@ -2094,5 +2096,11 @@ public class GatewayConfigImpl extends Configuration implements GatewayConfig {
   @Override
   public int getDelegationServiceListMaxPerAuthority() {
     return getInt(DELEGATION_SERVICE_LIST_MAX_PER_AUTHORITY, DELEGATION_SERVICE_LIST_MAX_PER_AUTHORITY_DEFAULT);
+  }
+
+  @Override
+  public Map<String, String> getQueryableConfigs(Collection<String> requestedNames) {
+    return QueryableConfigFilter.filter(this, this::getRaw, requestedNames,
+        QueryableConfigFilter.compile(Objects.toString(getRaw(ADMIN_QUERYABLE_CONFIGS), ADMIN_QUERYABLE_CONFIGS_DEFAULT)));
   }
 }

@@ -79,6 +79,29 @@ Please note that to access this API, the user attempting to connect must have ad
   </tr>
 
   <tr>
+    <td>gatewayconfig</td>
+    <td>GET</td>
+    <td>Get properties of the effective gateway configuration (defaults, gateway-site.xml and gateway-reloadable.xml combined). Only properties matching <code>gateway.admin.queryable.configs</code> are returned, and properties whose name contains <code>password</code>, <code>passphrase</code>, <code>passwd</code>, <code>pwd</code>, <code>secret</code>, <code>credential</code>, <code>token</code>, <code>keystore</code> or <code>truststore</code> (case-insensitive) are never returned. Values are returned as configured, without <code>${...}</code> variable substitution. Without a <code>name</code> parameter all queryable properties are returned; with one or more <code>name</code> parameters (repeated or comma-separated) only those names are returned, and names that are not queryable or not set are left out. A <code>name</code> parameter with only blank values returns no properties.</td>
+  </tr>
+  <tr>
+    <td>&nbsp;</td>
+    <td>Example Request</td>
+    <td><pre>curl -iku admin:admin-password '{GatewayAPI}/gatewayconfig?name=gateway.ldap.port,gateway.port'</pre></td>
+  </tr>
+  <tr>
+    <td>&nbsp;</td>
+    <td>Example Response</td>
+    <td>
+      <pre>
+{
+  "properties" : {
+    "gateway.ldap.port" : "33389"
+  }
+}     </pre>
+    </td>
+  </tr>
+
+  <tr>
     <td>topologies</td>
     <td>GET</td>
     <td>Get an enumeration of the topologies currently deployed in the gateway.</td>
