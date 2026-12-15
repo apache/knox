@@ -849,6 +849,18 @@ public interface GatewayMessages {
   @Message(level = MessageLevel.INFO, text = "Closed database connection pool {0}")
   void closedDatabaseConnectionPool(String poolName);
 
+  @Message(level = MessageLevel.INFO, text = "Changing the collation of {0}.{1} from {2} to a binary one")
+  void changingColumnCollation(String tableName, String columnName, String collation);
+
+  @Message(level = MessageLevel.INFO, text = "Changed the collation of {0}.{1}")
+  void changedColumnCollation(String tableName, String columnName);
+
+  @Message(level = MessageLevel.WARN, text = "Could not change the collation of {0}.{1}: {2}. Until it is changed, values that only differ in case or accents are considered equal. Run this statement to change it: {3}")
+  void failedToChangeColumnCollation(String tableName, String columnName, String errorMessage, String alterSql, @StackTrace(level = MessageLevel.DEBUG) Exception e);
+
+  @Message(level = MessageLevel.WARN, text = "Could not check the collation of {0}.{1}: {2}")
+  void failedToCheckColumnCollation(String tableName, String columnName, String errorMessage, @StackTrace(level = MessageLevel.DEBUG) Exception e);
+
   // LDAP Service messages
   @Message(level = MessageLevel.INFO, text = "LDAP service is enabled and will be started on port {0}")
   void ldapServiceEnabled(int port);

@@ -20,6 +20,7 @@ package org.apache.knox.gateway.services.token.impl;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.knox.gateway.database.DatabaseType;
 import org.apache.knox.gateway.database.KnoxDatabase;
+import org.apache.knox.gateway.database.MySQLCollationUtil;
 import org.apache.knox.gateway.services.security.token.KnoxToken;
 import org.apache.knox.gateway.services.security.token.TokenMetadata;
 
@@ -63,6 +64,10 @@ public class TokenStateDatabase extends KnoxDatabase {
     DatabaseType databaseType = DatabaseType.fromString(dbType);
     createTableIfNotExists(TOKENS_TABLE_NAME, databaseType.tokensTableSql());
     createTableIfNotExists(TOKEN_METADATA_TABLE_NAME, databaseType.metadataTableSql());
+    if (databaseType.isMySqlOrMariadb()) {
+      // a metadata table created before KNOX-3634 compares names with the default, case- and accent-insensitive collation
+      MySQLCollationUtil.ensureBinaryCollation(dataSource, TOKEN_METADATA_TABLE_NAME, "md_name");
+    }
   }
 
   boolean addToken(String tokenId, long issueTime, long expiration, long maxLifetimeDuration) throws SQLException {

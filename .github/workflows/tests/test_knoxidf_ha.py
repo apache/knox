@@ -16,7 +16,8 @@
 """End-to-end HA tests for the KnoxIDF registries shared by two gateways.
 
 The KnoxIDF HA compose override (docker-compose.knoxidf-ha.yml) runs two gateways,
-knox (node A) and knox2 (node B), on one shared PostgreSQL database. Every change in
+knox (node A) and knox2 (node B), on one shared PostgreSQL database
+(MySQL with docker-compose.knoxidf-ha-mysql.yml). Every change in
 these tests is made through node A's KNOXIDF_ADMIN API, and every check runs against
 node B, so each check proves that a change reached the other node rather than only the
 node that made it.
@@ -32,6 +33,10 @@ node that made it.
     started on node A waits for consent in the shared database, so the consent can be
     accepted on node B, and only once across both nodes. This runs on the knoxidf-consent
     topology, which leaves the consent screen enabled.
+  - Token state (JDBCTokenStateService): a token issued on node A is listed by node B
+    with all of its metadata, including names that only differ in case or accents. MySQL
+    compares them with its default, case- and accent-insensitive collation unless Knox
+    changed md_name to a binary one (KNOX-3634).
 
 The suite is skipped unless KNOX_GATEWAY_URL_2 names the second gateway.
 """
@@ -82,10 +87,16 @@ ADMIN_POLICIES_PATH = "gateway/knoxidf-admin/knoxidf/admin/v1/delegation-policie
 TOKEN_PATH = "gateway/knoxidf-token/knoxidf/api/v1/token"
 DELEGATION_TOKEN_PATH = "gateway/knoxidf-token-delegation-policy/knoxidf/api/v1/token"
 CONSENT_API_PATH = "gateway/knoxidf-consent/knoxidf/api/v1/"
+KNOX_TOKEN_PATH = "gateway/knoxldap/knoxtoken/api/v1/token"
+KNOX_TOKEN_V2_PATH = "gateway/knoxldap/knoxtoken/api/v2/token"
 
 # Demo LDAP user that runs the authorization code flow on the knoxidf-consent topology.
 FLOW_USER = "guest"
 FLOW_PASSWORD = "guest-password"
+# Demo LDAP user that only the token state tests issue tokens for, so that the AUTH_CODE tokens of
+# the flow user's consents do not count towards its per-user token limit on the knoxldap topology.
+TOKEN_USER = "sam"
+TOKEN_PASSWORD = "sam-password"
 REDIRECT_URI = "http://localhost/callback"
 
 
@@ -387,6 +398,63 @@ class TestKnoxIdfHaAuthorizeFlowState(unittest.TestCase):
             issued = [r for r in responses if r.status_code == 303]
             self.assertEqual(1, len(issued), [(r.status_code, r.text) for r in responses])
             self._assert_code_issued(issued[0], client_state)
+
+
+class TestKnoxIdfHaTokenState(unittest.TestCase):
+    """A token issued on one gateway is known, with all of its metadata, to the other one."""
+
+    node_a = None
+    node_b = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.node_a = _node_url("KNOX_GATEWAY_URL")
+        cls.node_b = _node_url("KNOX_GATEWAY_URL_2")
+        if not cls.node_a or not cls.node_b:
+            raise unittest.SkipTest(
+                "KNOX_GATEWAY_URL_2 is not set; the HA suite needs two gateways")
+        for base_url in (cls.node_a, cls.node_b):
+            _wait_until_ready(base_url)
+
+    @staticmethod
+    def _token_user_auth():
+        return HTTPBasicAuth(TOKEN_USER, TOKEN_PASSWORD)
+
+    def _issue_token_on_a(self, metadata):
+        """Issue a KNOXTOKEN token for the token user on node A with the given metadata; return its id."""
+        response = knox_get(
+            self.node_a + KNOX_TOKEN_PATH,
+            params={"md_" + name: value for name, value in metadata.items()},
+            auth=self._token_user_auth())
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.addCleanup(knox_delete, self.node_a + KNOX_TOKEN_V2_PATH + "/revoke",
+                        data=payload["access_token"], auth=self._token_user_auth())
+        return payload["token_id"]
+
+    def _custom_token_metadata_on_b(self, token_id):
+        """Return the custom metadata node B lists for the given token of the token user."""
+        response = knox_get(
+            self.node_b + KNOX_TOKEN_PATH + "/getUserTokens",
+            params={"userName": TOKEN_USER}, auth=self._token_user_auth())
+        self.assertEqual(response.status_code, 200, response.text)
+        tokens = [token for token in response.json()["tokens"] if token.get("tokenId") == token_id]
+        self.assertEqual(1, len(tokens), response.text)
+        return tokens[0]["metadata"]["customMetadataMap"]
+
+    def test_token_metadata_names_that_only_differ_in_case(self):
+        """Metadata names that only differ in case are stored and listed as distinct names."""
+        metadata = {"team": "lower", "Team": "capitalized", "TEAM": "upper"}
+        token_id = self._issue_token_on_a(metadata)
+
+        self.assertEqual(metadata, self._custom_token_metadata_on_b(token_id))
+
+    def test_token_metadata_names_that_only_differ_in_accents(self):
+        """Metadata names that only differ in accents are stored and listed as distinct names."""
+        metadata = {"cafe": "plain", "caf\u00e9": "accented"}
+        token_id = self._issue_token_on_a(metadata)
+
+        self.assertEqual(metadata, self._custom_token_metadata_on_b(token_id))
 
 
 if __name__ == "__main__":

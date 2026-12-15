@@ -104,6 +104,7 @@ Some suites need extra services, so they run only when the PR carries their labe
 
 - **`test-federation`**: `test_knoxidf_federation.py` against a real Keycloak (`../compose/docker-compose.knoxidf-federation.yml`).
 - **`test-ha`**: `test_knoxidf_ha.py` against two gateways, `knox` and `knox2`, sharing one PostgreSQL database (`../compose/docker-compose.knoxidf-ha.yml`). It checks that KnoxIDF registry changes made on one gateway reach the other. The override file's header shows how to run it locally.
+- **`test-ha-mysql`**: the same `test_knoxidf_ha.py` run with the shared database on MySQL instead of PostgreSQL (`../compose/docker-compose.knoxidf-ha-mysql.yml`, layered on top of the `test-ha` override). MySQL starts with the token state tables as they were before KNOX-3634, so it also checks that the gateways upgrade them. The override file's header shows how to run it locally. Until KNOX-3636 is fixed, the gateways fail to start on MySQL, because some KnoxIDF JDBC stores do not support MySQL yet.
 
 ## Running Tests Locally
 

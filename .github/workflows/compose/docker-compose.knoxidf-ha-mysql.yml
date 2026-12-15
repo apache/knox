@@ -1,0 +1,83 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements. See the NOTICE file distributed with this
+# work for additional information regarding copyright ownership. The ASF
+# licenses this file to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Runs the KnoxIDF HA suite (test_knoxidf_ha.py) on MySQL instead of PostgreSQL. It is
+# layered on top of docker-compose.knoxidf-ha.yml and changes only the database: both
+# gateways, their gateway-site.xml and the tests are the same as in the PostgreSQL run.
+# It is opt-in (the 'test-ha-mysql' PR label), like the PostgreSQL run.
+#
+# Until KNOX-3636 is fixed, the gateways fail to start on MySQL: some KnoxIDF JDBC stores
+# do not support MySQL yet.
+#
+# The override:
+#   - adds a `mysql` service in place of `postgres`. MySQL starts with the token state
+#     tables as Knox created them before KNOX-3634 (knoxidf-ha/mysql-init.sql), so the
+#     gateways also have to upgrade an existing schema; Knox creates all other tables,
+#   - points both gateways at it through the KNOX_HA_DATABASE_* environment variables,
+#     which knoxidf-ha/gateway-site.xml reads, falling back to PostgreSQL,
+#   - downloads MySQL Connector/J into the ext directory of both gateways before they
+#     start: Knox does not ship it (it is GPL-licensed), so a MySQL deployment adds it
+#     the same way. The version is the one Knox builds against (mysql.version).
+#
+# Run it locally (from repo root):
+#
+#   export COMPOSE_FILE=.github/workflows/compose/docker-compose.yml:.github/workflows/compose/docker-compose.knoxidf-ha.yml:.github/workflows/compose/docker-compose.knoxidf-ha-mysql.yml
+#   docker compose up -d knox knox2 mysql
+#   docker compose run --rm tests bash -c "pip install -r requirements.txt \
+#     && pytest test_knoxidf_ha.py"
+#   docker compose down --volumes
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      - MYSQL_ROOT_PASSWORD=root
+      - MYSQL_DATABASE=knox
+      - MYSQL_USER=knox
+      - MYSQL_PASSWORD=knox
+    volumes:
+      - ./knoxidf-ha/mysql-init.sql:/docker-entrypoint-initdb.d/mysql-init.sql:ro
+    healthcheck:
+      # Over TCP: while the init scripts run, MySQL listens on its socket only.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uknox", "-pknox"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  knox:
+    command: >
+      bash -c "curl -fsSL -o /knox-runtime/ext/mysql-connector-java.jar
+      https://repo1.maven.org/maven2/mysql/mysql-connector-java/8.0.28/mysql-connector-java-8.0.28.jar
+      && exec /gateway.sh"
+    environment:
+      - KNOX_HA_DATABASE_TYPE=mysql
+      - KNOX_HA_DATABASE_URL=jdbc:mysql://mysql:3306/knox?user=knox&password=knox&useSSL=false&allowPublicKeyRetrieval=true
+    depends_on:
+      postgres: !reset null
+      mysql:
+        condition: service_healthy
+
+  knox2:
+    command: >
+      bash -c "curl -fsSL -o /knox-runtime/ext/mysql-connector-java.jar
+      https://repo1.maven.org/maven2/mysql/mysql-connector-java/8.0.28/mysql-connector-java-8.0.28.jar
+      && exec /gateway.sh"
+    environment:
+      - KNOX_HA_DATABASE_TYPE=mysql
+      - KNOX_HA_DATABASE_URL=jdbc:mysql://mysql:3306/knox?user=knox&password=knox&useSSL=false&allowPublicKeyRetrieval=true
+    depends_on:
+      postgres: !reset null
+      mysql:
+        condition: service_healthy
