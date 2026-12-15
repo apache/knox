@@ -171,6 +171,17 @@ Note:
 * SSLCertificateFile and SSLCertificateKeyFile have to point to certificate data of Apache HTTP Server. User will use this certificate for communications with Apache HTTP Server;
 * SSLProxyCACertificateFile has to point to Knox certificates.
 
+###### Configure the Knox public certificate download ######
+
+Clients that download the gateway truststore through Apache HTTP Server (Knox Home Page or the Metadata API `publicCert` endpoint) receive Knox's own certificate by default. To return the Apache HTTP Server certificate instead, add its host and port to `gateway-site.xml` on every Knox instance:
+
+    <property>
+        <name>gateway.metadata.publiccert.allowed.hosts</name>
+        <value>${APACHE_HOST}:${APACHE_SSL_PORT}</value>
+    </property>
+
+See [Metadata API](dev-guide/knox_metadata_api.md#public-certificate) for details.
+
 ###### Start/stop Apache HTTP Server ######
 
     APACHE_HOME/bin/apachectl -k start

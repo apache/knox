@@ -111,6 +111,7 @@ nav:
       - Maintenance and Monitoring:
           - Admin UI: admin_ui.md
           - Monitoring API: dev-guide/knox_monitoring_api.md
+          - Metadata API: dev-guide/knox_metadata_api.md
           - Metrics and Logs: metrics_logs.md
       - Troubleshooting:
           - General Troubleshooting: admin_troubleshooting.md
@@ -137,6 +138,7 @@ nav:
       - API Reference:
           - Admin API: admin_api.md
           - Monitoring API: dev-guide/knox_monitoring_api.md
+          - Metadata API: dev-guide/knox_metadata_api.md
       - Advanced Topics:
           - SSE Support: sse-support.md
           - WebSocket Support: websocket-support.md
