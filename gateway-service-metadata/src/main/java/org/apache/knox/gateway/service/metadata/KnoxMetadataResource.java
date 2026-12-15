@@ -188,8 +188,10 @@ public class KnoxMetadataResource {
     if (config.isSSLEnabled()) {
       final String requestedHost = request.getServerName() == null ? "" : request.getServerName().toLowerCase(Locale.ROOT);
       final String requestedEndpoint = requestedHost + ":" + request.getServerPort();
-      if (config.getMetadataPublicCertAllowedHosts().contains(requestedEndpoint)) {
-        return requestedEndpoint;
+      for (String allowedEndpoint : config.getMetadataPublicCertAllowedHosts()) {
+        if (allowedEndpoint.equals(requestedEndpoint)) {
+          return allowedEndpoint;
+        }
       }
     }
     return LOCAL_CERT_SOURCE;
