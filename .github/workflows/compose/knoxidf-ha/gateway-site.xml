@@ -19,14 +19,14 @@ limitations under the License.
 <configuration>
 
     <!-- KnoxIDF HA (docker-compose.knoxidf-ha.yml): two gateways, knox and knox2, share one
-         PostgreSQL database. This file replaces the baked gateway-site.xml on both nodes and holds
+         PostgreSQL (or MySQL) database. This file replaces the baked gateway-site.xml on both nodes and holds
          only what test_knoxidf_ha.py needs; everything else is left at the Knox defaults. -->
     <property>
         <name>gateway.port</name>
         <value>8443</value>
     </property>
 
-    <!-- The knoxidf-admin topology authenticates against the embedded Knox LDAP service over
+    <!-- The knoxidf-admin and knoxldap topologies authenticate against the embedded Knox LDAP service over
          ldaps://localhost:33390 (keystore provisioned by gateway.sh), which proxies the demo LDAP. -->
     <property>
         <name>gateway.ldap.enabled</name>
@@ -35,6 +35,10 @@ limitations under the License.
     <property>
         <name>gateway.ldap.port</name>
         <value>33390</value>
+    </property>
+    <property>
+        <name>gateway.ldap.base.dn</name>
+        <value>dc=proxy,dc=org</value>
     </property>
     <property>
         <name>gateway.ldap.interceptor.names</name>
@@ -85,13 +89,14 @@ limitations under the License.
     <!-- All KnoxIDF stores and token state are pinned to their JDBC implementations on the shared
          database: the embedded H2 backend rewrites gateway.database.* when it starts, so a mixed
          setup would pull the JDBC services back onto a node-local H2 database. -->
+    <!-- PostgreSQL unless docker-compose.knoxidf-ha-mysql.yml points both nodes at MySQL. -->
     <property>
         <name>gateway.database.type</name>
-        <value>postgresql</value>
+        <value>${env.KNOX_HA_DATABASE_TYPE:-postgresql}</value>
     </property>
     <property>
         <name>gateway.database.connection.url</name>
-        <value>jdbc:postgresql://postgres:5432/knox?user=knox&amp;password=knox</value>
+        <value>${env.KNOX_HA_DATABASE_URL:-jdbc:postgresql://postgres:5432/knox?user=knox&amp;password=knox}</value>
     </property>
     <property>
         <name>gateway.service.trustedoidcissuer.impl</name>

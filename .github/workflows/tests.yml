@@ -338,6 +338,87 @@ jobs:
             -f ./.github/workflows/compose/docker-compose.knoxidf-ha.yml \
             stop knox2 postgres || true
 
+      # The KnoxIDF HA suite again, on MySQL instead of PostgreSQL, when the PR carries
+      # the 'test-ha-mysql' label. The MySQL override changes only the database under the
+      # same two gateways and tests; MySQL starts with the token state tables as they were
+      # before KNOX-3634, so the run also covers upgrading them. COMPOSE_FILE layers the
+      # three compose files for every docker compose command of these steps.
+      # Until KNOX-3636 is fixed, the gateways fail to start on MySQL (some KnoxIDF JDBC
+      # stores do not support MySQL yet), so these steps fail.
+      - name: Start MySQL + two Knox gateways for KnoxIDF HA
+        id: knoxidf_ha_mysql_start
+        if: contains(github.event.pull_request.labels.*.name, 'test-ha-mysql')
+        env:
+          COMPOSE_FILE: ./.github/workflows/compose/docker-compose.yml:./.github/workflows/compose/docker-compose.knoxidf-ha.yml:./.github/workflows/compose/docker-compose.knoxidf-ha-mysql.yml
+        run: |
+          # 'up -d' starts knox2 only once knox is service_healthy (override depends_on).
+          docker compose up -d knox knox2 mysql
+
+      - name: Wait for KnoxIDF HA (MySQL) stack to become healthy
+        id: knoxidf_ha_mysql_wait
+        if: contains(github.event.pull_request.labels.*.name, 'test-ha-mysql')
+        env:
+          COMPOSE_FILE: ./.github/workflows/compose/docker-compose.yml:./.github/workflows/compose/docker-compose.knoxidf-ha.yml:./.github/workflows/compose/docker-compose.knoxidf-ha-mysql.yml
+        run: |
+          # Same wait as for the PostgreSQL run.
+          for service in knox knox2; do
+            container=$(docker compose ps -a -q "$service")
+            if [ -z "$container" ]; then
+              echo "$service: no container"
+              exit 1
+            fi
+            for _ in $(seq 1 60); do
+              state=$(docker inspect -f '{{.State.Status}}' "$container")
+              status=$(docker inspect -f '{{.State.Health.Status}}' "$container")
+              if [ "$state" = exited ] || [ "$state" = dead ]; then
+                status="$state ($(docker inspect -f '{{.State.ExitCode}}' "$container"))"
+                break
+              fi
+              if [ "$status" = healthy ] || [ "$status" = unhealthy ]; then
+                break
+              fi
+              sleep 5
+            done
+            echo "$service: $status"
+            [ "$status" = healthy ] || exit 1
+          done
+
+      - name: Run KnoxIDF HA Tests on MySQL
+        id: knoxidf_ha_mysql_tests
+        if: contains(github.event.pull_request.labels.*.name, 'test-ha-mysql')
+        env:
+          COMPOSE_FILE: ./.github/workflows/compose/docker-compose.yml:./.github/workflows/compose/docker-compose.knoxidf-ha.yml:./.github/workflows/compose/docker-compose.knoxidf-ha-mysql.yml
+        run: |
+          # Emit a distinct JUnit file so it reports as its own test suite.
+          docker compose run --rm tests bash -c "pip install -r requirements.txt \
+            && pytest test_knoxidf_ha.py --junitxml=test-results-ha-mysql.xml"
+
+      - name: Dump KnoxIDF HA (MySQL) diagnostics on failure
+        if: >-
+          failure() && (steps.knoxidf_ha_mysql_start.outcome == 'failure'
+          || steps.knoxidf_ha_mysql_wait.outcome == 'failure'
+          || steps.knoxidf_ha_mysql_tests.outcome == 'failure')
+        env:
+          COMPOSE_FILE: ./.github/workflows/compose/docker-compose.yml:./.github/workflows/compose/docker-compose.knoxidf-ha.yml:./.github/workflows/compose/docker-compose.knoxidf-ha-mysql.yml
+        run: |
+          echo '===== docker compose ps -a ====='
+          docker compose ps -a || true
+          for service in knox knox2 mysql; do
+            echo "===== $service container logs ====="
+            docker compose logs --no-color "$service" || true
+          done
+          echo '===== knox gateway.log ====='
+          cat ./.github/workflows/compose/logs/gateway.log || true
+          echo '===== knox2 gateway.log ====='
+          docker compose cp knox2:/knox-runtime/logs/gateway.log /tmp/knox2-gateway.log \
+            && cat /tmp/knox2-gateway.log || true
+
+      - name: Stop KnoxIDF HA (MySQL) services
+        if: always() && contains(github.event.pull_request.labels.*.name, 'test-ha-mysql')
+        env:
+          COMPOSE_FILE: ./.github/workflows/compose/docker-compose.yml:./.github/workflows/compose/docker-compose.knoxidf-ha.yml:./.github/workflows/compose/docker-compose.knoxidf-ha-mysql.yml
+        run: docker compose stop knox2 mysql || true
+
       # Single-EKU mTLS runs as its own pass. Its override turns on
       # gateway.client.auth.needed=true, which would break the default
       # (no-client-cert) tests above, so the gateway is recreated with the
@@ -452,6 +533,7 @@ jobs:
             .github/workflows/tests/test-results-hashicorp-vault.xml
             .github/workflows/tests/test-results-rest-role-lookup.xml
             .github/workflows/tests/test-results-ha.xml
+            .github/workflows/tests/test-results-ha-mysql.xml
 
       - name: Archive Knox Logs
         if: always()
