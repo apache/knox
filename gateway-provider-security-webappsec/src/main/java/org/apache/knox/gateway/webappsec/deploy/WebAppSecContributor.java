@@ -56,10 +56,13 @@ public class WebAppSecContributor extends ProviderDeploymentContributorBase {
   private static final String RATE_LIMITING_SUFFIX = "_RATE.LIMITING";
   private static final String RATE_LIMITING_ENABLED = RATE_LIMITING_PREFIX + ".enabled";
   private static final String SECURITY_HEADER_PREFIX = "security.header.";
-  private static final String SECURITY_HEADER_ENABLED = SECURITY_HEADER_PREFIX + ".enabled";
+  private static final String SECURITY_HEADER_ENABLED = SECURITY_HEADER_PREFIX + "enabled";
+  // Name read by earlier releases; still accepted
+  private static final String LEGACY_SECURITY_HEADER_ENABLED = SECURITY_HEADER_PREFIX + ".enabled";
   private static final String SECURITY_HEADER_SUFFIX = "_SECURITY.HEADER";
   private static final String SECURITY_HEADER_FILTER_CLASSNAME = "org.apache.knox.gateway.webappsec.filter.SecurityHeaderFilter";
   public static final String ENABLED = "enabled";
+  public static final String LEGACY_SECURITY_HEADER_ENABLED_PARAM = "." + ENABLED;
 
   @Override
   public String getRole() {
@@ -171,6 +174,9 @@ public class WebAppSecContributor extends ProviderDeploymentContributorBase {
       // HTTP Security Headers
       params = new ArrayList<>();
       String securityHeaderEnabled = map.get(SECURITY_HEADER_ENABLED);
+      if (securityHeaderEnabled == null) {
+        securityHeaderEnabled = map.get(LEGACY_SECURITY_HEADER_ENABLED);
+      }
       if (Boolean.parseBoolean(securityHeaderEnabled)) {
         provisionConfig(resource, providerParams, params, SECURITY_HEADER_PREFIX, true, false);
         resource.addFilter().name(getName() + SECURITY_HEADER_SUFFIX)
