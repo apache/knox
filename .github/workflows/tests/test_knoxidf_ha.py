@@ -421,7 +421,10 @@ class TestKnoxIdfHaTokenState(unittest.TestCase):
         return HTTPBasicAuth(TOKEN_USER, TOKEN_PASSWORD)
 
     def _issue_token_on_a(self, metadata):
-        """Issue a KNOXTOKEN token for the token user on node A with the given metadata; return its id."""
+        """Issue a KNOXTOKEN token for the token user on node A with the given metadata.
+
+        Returns the token id.
+        """
         response = knox_get(
             self.node_a + KNOX_TOKEN_PATH,
             params={"md_" + name: value for name, value in metadata.items()},
