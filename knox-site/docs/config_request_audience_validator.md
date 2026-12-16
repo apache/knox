@@ -187,16 +187,20 @@ An identity matches on namespace and service account, case-insensitively, and on
 
 ##### Relaxations and what they risk #####
 
-Both parameters below default to the behavior described elsewhere on this page and change it only when explicitly enabled. Each one gives up part of the destination binding, so each is recorded: the request's `audience-validation` record carries a `skipped` field, `dest_service_name` for the first and `act_sub_source_match` for the second. Every such record has ACTION `audience-validation` whichever kind of token was presented; what differs is its `event_type`, `delegated_audience_check` or `audience_check`. The server-name skip can therefore appear on either, since it happens while the destination headers are read; the actor-subject skip only ever appears on a delegated one, there being no actor to compare otherwise. See the audit record section below for the fields.
+Both parameters below default to the behavior described elsewhere on this page and change it only when explicitly enabled. Each one skips a comparison the destination binding otherwise depends on, so each gives up part of that binding. What exactly is given up is the subject of this section; each is also audited, which the end of the section covers.
 
-`request.audience.k8s.server.name.header.allow.invalid.value` exists because a destination that is not on the service mesh, for example one reached through a sidecar, may not populate the destination service name header value properly. With it enabled, a token naming service A is accepted at service B whenever the two are in the same namespace and the server-name header carries nothing usable, because the service name is then the only destination segment that is no longer compared. Separation between namespaces is not given up, since the destination SPIFFE-id header this parameter requires still supplies the namespace, and the cluster domain and any resource path carried by the `aud` entry are still compared as usual. What is given up is service-level separation within one namespace. Note that "carried more than once" is among the unusable cases, so a component that appends this header instead of replacing it would cause the skip on every request. That is a property of the trusted-header requirement rather than of this parameter: see Prerequisites below, which this makes concrete -- a trusted header must be *stripped* of any inbound occurrences before the trusted value is set, not merely set.
+`request.audience.k8s.server.name.header.allow.invalid.value` exists because a destination that is not on the service mesh, for example one reached through a sidecar, may not populate the destination service name header value properly. With it enabled, a token naming service A is accepted at service B whenever the two are in the same namespace and the server-name header carries nothing usable, because the service name is then the only destination segment that is no longer compared. Separation between namespaces is not given up, since the destination SPIFFE-id header this parameter requires still supplies the namespace, and the cluster domain and any resource path carried by the `aud` entry are still compared as usual. What is given up is service-level separation within one namespace. Note that "carried more than once" is among the unusable cases, so a component that appends this header instead of replacing it would cause the skip on every request. That is a property of the trusted-header requirement rather than of this parameter; see Prerequisites below.
 
 `request.audience.k8s.enforce.act.sub.except.for.ingress.source` exists for the ingress topology described above. With it enabled, a delegation token that has been stolen and replayed through the ingress is accepted at the destination its `aud` names, whatever service presents it: the binding between a delegation token and the service account that exchanged for it no longer holds for requests arriving that way. Destination binding still holds, so a stolen token is still usable only where it was already addressed. Requiring that an externally addressed token arrive through the ingress, and an internally addressed one not, would mitigate this vulnerability.
 
+Because both relaxations weaken the binding, every skip is audited. The request's audit record carries a `skipped` field naming the comparison that was not made: `dest_service_name` for the first parameter, `act_sub_source_match` for the second, and both together when both applied. The server-name skip can appear for either kind of token, since it happens while the destination headers are read; the actor-subject skip appears only for a delegation token, there being no actor to compare otherwise. See The audit record this validator writes below.
+
 ##### The audit record this validator writes #####
 
-This validator writes one `audience-validation` audit record per request whose token carried an audience to check. See [Audit](config_audit.md) for the record's columns and for when the check runs relative to the rest of token validation. The record's LOGGING_MESSAGE carries a space-separated list of
-`name=value` fields in LOGGING_MESSAGE. A value containing whitespace or a double
+This validator writes one audit record per request whose token carried an audience to check. The record's ACTION is `audience-validation`, its OUTCOME is the result of the check, and its RESOURCE_NAME is the inbound request path; see [Audit](config_audit.md) for those columns and for when the check runs relative to the rest of token validation.
+
+The record's LOGGING_MESSAGE carries a space-separated list of `name=value`
+fields. A value containing whitespace or a double
 quote is wrapped in double quotes; any value is capped at 512 characters with a
 trailing `...`, and line-breaking characters within it are replaced with `?`, so
 that a value taken from a request or a token cannot forge or flood log lines.
@@ -298,9 +302,10 @@ This validator matches only against trusted headers, never against the request
 path or the record's RESOURCE_NAME, and it fails closed when a header it needs
 carries nothing usable rather than falling back to the request.
 
-That is deliberate and it is the point of the trusted headers. Their value is
-not that they cannot be altered in transit; it is that the platform guarantees
-it strips and sets them, so their **absence is detectable and fatal**. A fallback
+That is deliberate, and it is the point of the trusted headers. Their value is
+not that they cannot be altered in transit. It is that the platform clears
+whatever arrived in them and sets them itself, on every request, so their
+**absence is detectable and fatal**. A fallback
 to the request line would convert "the platform asserted nothing" into "the
 caller chose the destination", which is exactly what someone who can reach Knox
 without the header injection needs -- by routing straight to a pod, through a
