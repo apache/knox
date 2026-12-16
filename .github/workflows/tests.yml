@@ -343,8 +343,6 @@ jobs:
       # same two gateways and tests; MySQL starts with the token state tables as they were
       # before KNOX-3634, so the run also covers upgrading them. COMPOSE_FILE layers the
       # three compose files for every docker compose command of these steps.
-      # Until KNOX-3636 is fixed, the gateways fail to start on MySQL (some KnoxIDF JDBC
-      # stores do not support MySQL yet), so these steps fail.
       - name: Start MySQL + two Knox gateways for KnoxIDF HA
         id: knoxidf_ha_mysql_start
         if: contains(github.event.pull_request.labels.*.name, 'test-ha-mysql')

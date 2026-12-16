@@ -36,8 +36,8 @@ public enum DatabaseType {
             AbstractDataSourceFactory.KNOX_DESCRIPTORS_TABLE_CREATE_SQL_FILE_NAME,
             AbstractDataSourceFactory.KNOXIDF_FED_IDENTITY_TABLE_CREATE_SQL_FILE_NAME,
             AbstractDataSourceFactory.KNOXIDF_FED_IDENTITY_ATTR_TABLE_CREATE_SQL_FILE_NAME,
-            AbstractDataSourceFactory.KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL,
-            AbstractDataSourceFactory.KNOXIDF_DELEGATION_POLICY_TABLES_SQL,
+            AbstractDataSourceFactory.MYSQL_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL,
+            AbstractDataSourceFactory.MYSQL_KNOXIDF_DELEGATION_POLICY_TABLES_SQL,
             AbstractDataSourceFactory.KNOXIDF_AUTHZ_FLOW_STATE_TABLE_SQL
     ),
     MARIADB("mariadb",
@@ -47,8 +47,8 @@ public enum DatabaseType {
             AbstractDataSourceFactory.KNOX_DESCRIPTORS_TABLE_CREATE_SQL_FILE_NAME,
             AbstractDataSourceFactory.KNOXIDF_FED_IDENTITY_TABLE_CREATE_SQL_FILE_NAME,
             AbstractDataSourceFactory.KNOXIDF_FED_IDENTITY_ATTR_TABLE_CREATE_SQL_FILE_NAME,
-            AbstractDataSourceFactory.KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL,
-            AbstractDataSourceFactory.KNOXIDF_DELEGATION_POLICY_TABLES_SQL,
+            AbstractDataSourceFactory.MYSQL_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL,
+            AbstractDataSourceFactory.MYSQL_KNOXIDF_DELEGATION_POLICY_TABLES_SQL,
             AbstractDataSourceFactory.KNOXIDF_AUTHZ_FLOW_STATE_TABLE_SQL
     ),
     H2("h2",
