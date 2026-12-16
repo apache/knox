@@ -17,6 +17,8 @@
  */
 package org.apache.knox.gateway.websockets;
 
+import jakarta.servlet.ServletContext;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.websocket.ClientEndpointConfig;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.knox.gateway.config.GatewayConfig;
@@ -32,25 +34,32 @@ import org.apache.knox.gateway.services.security.KeystoreService;
 import org.apache.knox.gateway.services.security.KeystoreServiceException;
 import org.apache.knox.gateway.webshell.WebshellWebSocketAdapter;
 import org.eclipse.jetty.http.HttpField;
+import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.websocket.api.util.WSURI;
 import org.eclipse.jetty.websocket.server.ServerUpgradeRequest;
 import org.eclipse.jetty.websocket.server.ServerUpgradeResponse;
 import org.eclipse.jetty.websocket.server.WebSocketCreator;
 
+import java.io.UnsupportedEncodingException;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -87,6 +96,29 @@ public class KnoxWebSocketCreator implements WebSocketCreator {
     "host" // The Jetty client will automatically set the correct Host for the backend
     ));
 
+    /**
+     * Request attribute under which {@link WebSocketDispatchFilter} hands over the servlet
+     * request exactly as the topology's provider chain passed it to the dispatch step, i.e.
+     * wrapped by identity assertion (which scrubs client-supplied {@code doAs} /
+     * {@code user.name} and asserts the authenticated principal) and by URL rewriting. When
+     * present, the backend handshake takes its headers and its identity parameters from this
+     * request instead of from the raw client request; see {@link #backendQuery}.
+     */
+    static final String PROVIDER_CHAIN_REQUEST_ATTRIBUTE =
+        KnoxWebSocketCreator.class.getName() + ".providerChainRequest";
+
+    /** Context parameter in which identity assertion publishes its configured impersonation params. */
+    static final String IMPERSONATION_PARAMS = "impersonation.params";
+
+    /** Impersonation params identity assertion always scrubs (see CommonIdentityAssertionFilter). */
+    private static final List<String> DEFAULT_IMPERSONATION_PARAMS = Arrays.asList("doAs", "user.name");
+
+    /** Server attribute holding the single creator shared by every upgrade on the server. */
+    private static final String SERVER_ATTRIBUTE = KnoxWebSocketCreator.class.getName();
+
+    /** Guards the check-then-create in {@link #ensure}. */
+    private static final Object SERVER_LOCK = new Object();
+
     private static final int POOL_SIZE = 10;
     private final AtomicInteger concurrentWebshells;
 
@@ -106,6 +138,25 @@ public class KnoxWebSocketCreator implements WebSocketCreator {
         this.concurrentWebshells = new AtomicInteger(0);
     }
 
+    /**
+     * Returns the one creator shared by every WebSocket upgrade on {@code server}: the global
+     * Secure Shell mapping and the dispatch-step upgrade of every topology. It is created on first
+     * use and kept as a server attribute, so the server has a single worker pool for its whole
+     * lifetime rather than a new pool for every topology (re)deployment.
+     */
+    static KnoxWebSocketCreator ensure(final Server server, final GatewayConfig config,
+                                       final GatewayServices services) {
+        synchronized (SERVER_LOCK) {
+            final Object existing = server.getAttribute(SERVER_ATTRIBUTE);
+            if (existing instanceof KnoxWebSocketCreator) {
+                return (KnoxWebSocketCreator) existing;
+            }
+            final KnoxWebSocketCreator creator = new KnoxWebSocketCreator(config, services);
+            server.setAttribute(SERVER_ATTRIBUTE, creator);
+            return creator;
+        }
+    }
+
     @Override
     public Object createWebSocket(ServerUpgradeRequest req, ServerUpgradeResponse resp, Callback callback) throws Exception {
         try {
@@ -115,10 +166,28 @@ public class KnoxWebSocketCreator implements WebSocketCreator {
                 return handleWebshellRequest(req);
             }
 
-            final String backendURL = getMatchedBackendURL(requestURI);
+            /*
+             * Upgraded at the dispatch step: apply identity assertion to the backend handshake,
+             * using the request as the provider chain left it for its headers and identity
+             * parameters.
+             */
+            final Object chainRequest = req.getAttribute(PROVIDER_CHAIN_REQUEST_ATTRIBUTE);
+            final String query;
+            final Map<String, List<String>> headers;
+            if (chainRequest instanceof HttpServletRequest) {
+                final HttpServletRequest chain = (HttpServletRequest) chainRequest;
+                query = backendQuery(requestURI.getRawQuery(), chain.getQueryString(),
+                                     impersonationParams(chain.getServletContext()));
+                headers = forwardableHeaders(chain);
+            } else {
+                query = requestURI.getRawQuery();
+                headers = forwardableHeaders(req);
+            }
+
+            final String backendURL = getMatchedBackendURL(requestURI, query);
             LOG.debugLog("Generated backend URL for websocket connection: " + backendURL);
 
-            final ClientEndpointConfig clientConfig = getClientEndpointConfig(req, backendURL);
+            final ClientEndpointConfig clientConfig = getClientEndpointConfig(headers, backendURL);
             clientConfig.getUserProperties().put(TRUSTSTORE_USER_PROPERTY, getTruststore());
             configureClientIdentity(clientConfig.getUserProperties());
             return new ProxyWebSocketAdapter(URI.create(backendURL), pool, clientConfig, config);
@@ -192,11 +261,112 @@ public class KnoxWebSocketCreator implements WebSocketCreator {
     }
 
     /**
+     * Query parameters that identity assertion owns: client-supplied values are scrubbed and
+     * the asserted principal is set. Always {@code doAs} and {@code user.name}, plus any the
+     * identity-assertion provider lists in {@code impersonation.params}, which it publishes as
+     * a context parameter of the topology (see CommonIdentityAssertionFilter). Names compare
+     * case-insensitively, as identity assertion compares them.
+     */
+    static Set<String> impersonationParams(final ServletContext servletContext) {
+        final Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        names.addAll(DEFAULT_IMPERSONATION_PARAMS);
+        final String configured = servletContext == null ? null : servletContext.getInitParameter(IMPERSONATION_PARAMS);
+        if (configured != null) {
+            for (String name : configured.split(",")) {
+                if (!name.trim().isEmpty()) {
+                    names.add(name.trim());
+                }
+            }
+        }
+        return names;
+    }
+
+    /**
+     * The query string for the backend handshake: the client's parameters with identity
+     * assertion applied. Impersonation parameters the client sent are dropped, and those the
+     * provider chain set (the asserted principal) are taken from the chain's query string.
+     * Every other client parameter is forwarded unchanged.
+     *
+     * <p>A parameter name is compared after URL decoding, as the backend will see it, so an
+     * encoded impersonation parameter such as {@code doA%73} is scrubbed too; a name that
+     * cannot be decoded is dropped.</p>
+     */
+    static String backendQuery(final String clientQuery, final String chainQuery,
+                               final Set<String> impersonationParams) {
+        final List<String> params = new ArrayList<>();
+        for (String param : queryParams(clientQuery)) {
+            final String name = decodedName(param);
+            if (name != null && !impersonationParams.contains(name)) {
+                params.add(param);
+            }
+        }
+        for (String param : queryParams(chainQuery)) {
+            final String name = decodedName(param);
+            if (name != null && impersonationParams.contains(name)) {
+                params.add(param);
+            }
+        }
+        return params.isEmpty() ? null : String.join("&", params);
+    }
+
+    private static List<String> queryParams(final String query) {
+        final List<String> params = new ArrayList<>();
+        if (query != null) {
+            for (String param : query.split("&")) {
+                if (!param.isEmpty()) {
+                    params.add(param);
+                }
+            }
+        }
+        return params;
+    }
+
+    private static String decodedName(final String param) {
+        final int eq = param.indexOf('=');
+        try {
+            return URLDecoder.decode(eq < 0 ? param : param.substring(0, eq), StandardCharsets.UTF_8.name());
+        } catch (IllegalArgumentException | UnsupportedEncodingException e) {
+            return null;
+        }
+    }
+
+    /** Client headers to forward to the backend, minus the hop-by-hop handshake headers. */
+    private static Map<String, List<String>> forwardableHeaders(final ServerUpgradeRequest req) {
+        final Map<String, List<String>> headers = new LinkedHashMap<>();
+        for (HttpField field : req.getHeaders()) {
+            final String headerName = field.getName();
+            if (!IGNORED_HEADERS.contains(headerName.toLowerCase(Locale.ROOT))) {
+                headers.computeIfAbsent(headerName, k -> new ArrayList<>()).add(field.getValue());
+            }
+        }
+        return headers;
+    }
+
+    /** As {@link #forwardableHeaders(ServerUpgradeRequest)}, read through the provider chain's request. */
+    private static Map<String, List<String>> forwardableHeaders(final HttpServletRequest req) {
+        final Map<String, List<String>> headers = new LinkedHashMap<>();
+        final Enumeration<String> names = req.getHeaderNames();
+        while (names != null && names.hasMoreElements()) {
+            final String headerName = names.nextElement();
+            if (IGNORED_HEADERS.contains(headerName.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            final List<String> values = headers.computeIfAbsent(headerName, k -> new ArrayList<>());
+            final Enumeration<String> headerValues = req.getHeaders(headerName);
+            while (headerValues != null && headerValues.hasMoreElements()) {
+                values.add(headerValues.nextElement());
+            }
+        }
+        return headers;
+    }
+
+    /**
      * Returns a {@link ClientEndpointConfig} config that contains the headers
      * to be passed to the backend.
      * @since 0.14.0
      */
-    private ClientEndpointConfig getClientEndpointConfig(final ServerUpgradeRequest req, final String backendURL) {
+    private ClientEndpointConfig getClientEndpointConfig(final Map<String, List<String>> forwardedHeaders,
+                                                         final String backendURL) {
 
         return ClientEndpointConfig.Builder.create()
         .configurator(new ClientEndpointConfig.Configurator() {
@@ -204,13 +374,8 @@ public class KnoxWebSocketCreator implements WebSocketCreator {
             @Override
             public void beforeRequest(final Map<String, List<String>> headers) {
 
-                for (HttpField field : req.getHeaders()) {
-                    String headerName = field.getName();
-                    if (!IGNORED_HEADERS.contains(headerName.toLowerCase(Locale.ROOT))) {
-                        headers.computeIfAbsent(headerName, k -> new ArrayList<>())
-                        .add(field.getValue());
-                    }
-                }
+                forwardedHeaders.forEach((name, values) ->
+                    headers.computeIfAbsent(name, k -> new ArrayList<>()).addAll(values));
 
                 try {
                     final URI backendURI = new URI(backendURL);
@@ -237,9 +402,19 @@ public class KnoxWebSocketCreator implements WebSocketCreator {
      * @param requestURI url to match
      * @return Websocket backend url
      */
-    protected synchronized String getMatchedBackendURL(final URI requestURI) {
+    protected String getMatchedBackendURL(final URI requestURI) {
+        return getMatchedBackendURL(requestURI, requestURI.getRawQuery());
+    }
+
+    /**
+     * As {@link #getMatchedBackendURL(URI)}, but appends {@code query} to the backend url
+     * instead of the request's own query string.
+     * @param requestURI url to match
+     * @param query query string to send to the backend, or {@code null} for none
+     * @return Websocket backend url
+     */
+    protected String getMatchedBackendURL(final URI requestURI, final String query) {
         final String path = requestURI.getRawPath();
-        final String query = requestURI.getRawQuery();
 
         final ServiceRegistry serviceRegistryService = services
         .getService(ServiceType.SERVICE_REGISTRY_SERVICE);

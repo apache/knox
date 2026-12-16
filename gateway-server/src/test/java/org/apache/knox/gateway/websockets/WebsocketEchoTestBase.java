@@ -33,11 +33,20 @@ import org.apache.knox.gateway.topology.TopologyEvent;
 import org.apache.knox.gateway.topology.TopologyListener;
 import org.apache.knox.test.TestUtils;
 import org.easymock.EasyMock;
+import org.eclipse.jetty.ee10.servlet.FilterHolder;
+import org.eclipse.jetty.ee10.servlet.ServletContextHandler;
+import org.eclipse.jetty.ee10.servlet.ServletHolder;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.handler.ContextHandler;
 import org.eclipse.jetty.server.handler.ContextHandlerCollection;
+
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.Filter;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.File;
 import java.io.IOException;
@@ -50,6 +59,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -96,6 +106,18 @@ public class WebsocketEchoTestBase {
 
   public static Handler.Wrapper handler;
 
+  /**
+   * Optional servlet filter installed immediately before {@link WebSocketDispatchFilter}
+   * in the topology context. A subclass can set this (before {@code startServers}) to
+   * simulate an authentication/authorization provider and verify that an upgrade which
+   * fails the provider chain never reaches the WebSocket dispatch. {@code null} (the
+   * default) means no extra filter, matching the unprotected echo tests.
+   */
+  protected static Filter wsAuthFilter;
+
+  /** The servlet context standing in for the deployed topology; stop it to simulate a redeploy. */
+  protected static ServletContextHandler topologyContext;
+
   private static File topoDir;
   private static Path dataDir;
   private static Path securityDir;
@@ -107,6 +129,7 @@ public class WebsocketEchoTestBase {
   }
 
   public static void setUpBeforeClass() throws Exception {
+    wsAuthFilter = null;
     topoDir = createDir();
     dataDir = Paths.get(topoDir.getAbsolutePath(), "data").toAbsolutePath();
     securityDir = dataDir.resolve("security");
@@ -187,15 +210,27 @@ public class WebsocketEchoTestBase {
 
     setupGatewayConfig(backendServerUri.toString());
 
-    /* workaround so we can add our handler later at runtime */
-    ContextHandlerCollection handlers = new ContextHandlerCollection(true);
+    /*
+     * Mount the "websocket" topology as a servlet context whose terminal filter is the
+     * WebSocketDispatchFilter, so WebSocket upgrades are performed in-context (after any
+     * provider filters), exactly as a deployed topology does in production. The
+     * server-global GatewayWebsocketHandler now only handles the Web Shell endpoint, so it
+     * no longer upgrades topology services on its own.
+     */
+    final ContextHandlerCollection handlers = new ContextHandlerCollection(true);
 
-    /* add some initial handlers */
-    ContextHandler context = new ContextHandler();
-    context.setContextPath("/");
-    handlers.addHandler(context);
+    topologyContext = new ServletContextHandler();
+    topologyContext.setContextPath("/gateway/websocket");
+    topologyContext.setAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE, gatewayConfig);
+    topologyContext.setAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE, services);
+    topologyContext.addServlet(new ServletHolder(new NoOpServlet()), "/*");
+    if (wsAuthFilter != null) {
+      topologyContext.addFilter(new FilterHolder(wsAuthFilter), "/*", EnumSet.of(DispatcherType.REQUEST));
+    }
+    topologyContext.addFilter(new FilterHolder(new WebSocketDispatchFilter()), "/*", EnumSet.of(DispatcherType.REQUEST));
+    handlers.addHandler(topologyContext);
 
-    /* Setup websocket handler */
+    /* Setup websocket handler (Web Shell only now) */
     final GatewayWebsocketHandler gatewayWebsocketHandler = new GatewayWebsocketHandler(
     gatewayConfig, services);
     gatewayWebsocketHandler.setHandler(handlers);
@@ -403,6 +438,20 @@ public class WebsocketEchoTestBase {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Minimal target servlet so the topology context has something for the filter chain to
+   * run against. WebSocket upgrades are consumed by WebSocketDispatchFilter and never
+   * reach it; any non-upgrade request simply gets a 404.
+   */
+  public static class NoOpServlet extends HttpServlet {
+    private static final long serialVersionUID = 1L;
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) {
+      response.setStatus(HttpServletResponse.SC_NOT_FOUND);
     }
   }
 }
