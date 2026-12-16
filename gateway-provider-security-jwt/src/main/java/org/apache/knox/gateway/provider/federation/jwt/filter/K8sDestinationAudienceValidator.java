@@ -495,8 +495,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       final JwtRequestAuditing.AudienceCheck check, final RequestDestination destination) {
     final boolean hasActClaim = token.getClaimAsObject(JWTToken.ACT_CLAIM) != null;
     if (!hasActClaim && !validateAudiencesWithoutActClaim) {
-      // The fixed list decides, so the destination fields are recorded but consulted by nothing;
-      // the audited rule is what tells a reader that.
       check.rule = JwtRequestAuditing.AudienceCheck.RULE_CONFIGURED_AUDIENCES;
       return AudienceValidationResult.of(AbstractJWTFilter.matchesConfiguredAudiences(token, configuredAudiences));
     }
