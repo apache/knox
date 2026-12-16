@@ -306,7 +306,13 @@ Release build file for the Apache Knox Gateway
             <arg value="--detach-sig"/>
             <arg value="${knoxshell-artifact}-${gateway-version}.tar.gz"/>
         </exec>
-        <copy file="src/vote.txt" tofile="target/vote.txt">
+        <!-- Release candidate number for the vote email; override with -Drc=N. -->
+        <property name="rc" value="1"/>
+        <exec executable="git" outputproperty="git-commit" failonerror="true">
+            <arg value="rev-parse"/>
+            <arg value="HEAD"/>
+        </exec>
+        <copy file="src/vote.txt" tofile="target/vote.txt" overwrite="true">
             <filterchain>
                 <expandproperties/>
             </filterchain>
