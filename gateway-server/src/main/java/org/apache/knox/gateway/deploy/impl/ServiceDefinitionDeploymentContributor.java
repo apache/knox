@@ -35,6 +35,7 @@ import org.apache.knox.gateway.service.definition.ServiceDefinition;
 import org.apache.knox.gateway.topology.Provider;
 import org.apache.knox.gateway.topology.Service;
 import org.apache.knox.gateway.topology.Version;
+import org.apache.knox.gateway.websockets.WebSocketDispatchFilter;
 
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -72,6 +73,8 @@ public class ServiceDefinitionDeploymentContributor extends ServiceDeploymentCon
    * X-Forward-Context header.
    */
   private static final String SERVICE_CONTEXT = "serviceContext";
+
+  static final String WEBSOCKET_UPGRADE_FILTER_NAME = "websocket-upgrade";
 
   private ServiceDefinition serviceDefinition;
 
@@ -230,6 +233,11 @@ public class ServiceDefinitionDeploymentContributor extends ServiceDeploymentCon
   }
 
   private void addDispatchFilter(DeploymentContext context, Service service, ResourceDescriptor resource, Route binding) {
+
+    if (context.getGatewayConfig().isWebsocketEnabled()) {
+      resource.addFilter().name(WEBSOCKET_UPGRADE_FILTER_NAME).role(DISPATCH_ROLE).impl(WebSocketDispatchFilter.class);
+    }
+
     CustomDispatch customDispatch = binding.getDispatch();
 
     /* Override dispatch specified in the topology <service> element */

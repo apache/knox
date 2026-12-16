@@ -45,7 +45,12 @@ import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.handler.ContextHandler;
 import org.eclipse.jetty.server.handler.ContextHandlerCollection;
+import org.eclipse.jetty.ee10.servlet.FilterHolder;
+import org.eclipse.jetty.ee10.servlet.ServletContextHandler;
+import org.eclipse.jetty.ee10.servlet.ServletHolder;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
+import jakarta.servlet.DispatcherType;
+import java.util.EnumSet;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -220,15 +225,23 @@ public class WebsocketMultipleConnectionTest {
     final ServerConnector connector = new ServerConnector(gatewayServer);
     gatewayServer.addConnector(connector);
 
-    /* workaround so we can add our handler later at runtime */
-    ContextHandlerCollection handlers = new ContextHandlerCollection(true);
+    /*
+     * Mount the "websocket" topology as a servlet context whose terminal filter is the
+     * WebSocketDispatchFilter, so WebSocket upgrades are performed in-context exactly as a
+     * deployed topology does in production. The server-global GatewayWebsocketHandler now
+     * only handles the Web Shell endpoint.
+     */
+    final ContextHandlerCollection handlers = new ContextHandlerCollection(true);
 
-    /* add some initial handlers */
-    ContextHandler context = new ContextHandler();
-    context.setContextPath("/");
-    handlers.addHandler(context);
+    final ServletContextHandler topologyContext = new ServletContextHandler();
+    topologyContext.setContextPath("/gateway/websocket");
+    topologyContext.setAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE, gatewayConfig);
+    topologyContext.setAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE, services);
+    topologyContext.addServlet(new ServletHolder(new WebsocketEchoTestBase.NoOpServlet()), "/*");
+    topologyContext.addFilter(new FilterHolder(new WebSocketDispatchFilter()), "/*", EnumSet.of(DispatcherType.REQUEST));
+    handlers.addHandler(topologyContext);
 
-    /* Setup websocket handler */
+    /* Setup websocket handler (Web Shell only now) */
     final GatewayWebsocketHandler gatewayWebsocketHandler = new GatewayWebsocketHandler(
     gatewayConfig, services);
     gatewayWebsocketHandler.setHandler(handlers);
