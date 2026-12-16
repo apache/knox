@@ -29,8 +29,8 @@ import java.util.HashMap;
 import java.util.Optional;
 
 class FederatedIdentityDatabase extends KnoxDatabase {
-    private static final String FEDERATED_IDENTITY_TABLE_NAME = "federated_identity";
-    private static final String FEDERATED_IDENTITY_ATTRIBUTES_TABLE_NAME = "federated_identity_attr";
+    private static final String FEDERATED_IDENTITY_TABLE_NAME = "FEDERATED_IDENTITY";
+    private static final String FEDERATED_IDENTITY_ATTRIBUTES_TABLE_NAME = "FEDERATED_IDENTITY_ATTR";
     private static final String ADD_FEDERATED_IDENTITY_SQL = "INSERT INTO " + FEDERATED_IDENTITY_TABLE_NAME
             + " (id, user_id, provider, external_subject, external_issuer, created_at) VALUES (?, ?, ?, ?, ?, ?)";
     private static final String ADD_FEDERATED_IDENTITY_ATTR_SQL = "INSERT INTO " + FEDERATED_IDENTITY_ATTRIBUTES_TABLE_NAME +

@@ -47,9 +47,11 @@ public abstract class AbstractDataSourceFactory {
 
     public static final String KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL = "createKnoxIDFTrustedOidcIssuersTable.sql";
     public static final String ORACLE_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL = "createKnoxIDFTrustedOidcIssuersTableOracle.sql";
+    public static final String MYSQL_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL = "createKnoxIDFTrustedOidcIssuersTableMySQL.sql";
 
     public static final String KNOXIDF_DELEGATION_POLICY_TABLES_SQL = "createKnoxIDFDelegationPolicyTables.sql";
     public static final String ORACLE_KNOXIDF_DELEGATION_POLICY_TABLES_SQL = "createKnoxIDFDelegationPolicyTablesOracle.sql";
+    public static final String MYSQL_KNOXIDF_DELEGATION_POLICY_TABLES_SQL = "createKnoxIDFDelegationPolicyTablesMySQL.sql";
 
     public static final String KNOXIDF_AUTHZ_FLOW_STATE_TABLE_SQL = "createKnoxIDFAuthzFlowStateTable.sql";
     public static final String ORACLE_KNOXIDF_AUTHZ_FLOW_STATE_TABLE_SQL = "createKnoxIDFAuthzFlowStateTableOracle.sql";

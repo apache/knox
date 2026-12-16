@@ -18,6 +18,7 @@ package org.apache.knox.gateway.services.knoxidf.trustedoidcissuer;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.knox.gateway.database.AbstractDataSourceFactory;
+import org.apache.knox.gateway.database.DatabaseType;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -134,6 +135,26 @@ public class TrustedOidcIssuersSchemaTest {
   public void testOracleDdlDeclaresJwksCaClob() throws Exception {
     final String sql = loadSql(AbstractDataSourceFactory.ORACLE_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL);
     assertTrue(sql, sql.matches("(?s).*\\bjwks_ca\\s+CLOB\\b.*"));
+  }
+
+  @Test
+  public void testMySQLAndMariaDBUseTheMySQLDdl() {
+    assertEquals(AbstractDataSourceFactory.MYSQL_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL, DatabaseType.MYSQL.trustedOidcIssuersTableSql());
+    assertEquals(AbstractDataSourceFactory.MYSQL_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL, DatabaseType.MARIADB.trustedOidcIssuersTableSql());
+  }
+
+  /**
+   * A key on the 2048-character issuer_url exceeds the 3072-byte InnoDB key limit with utf8mb4, so the
+   * MySQL script keys its hash instead, compares URLs with a binary collation and stores jwks_ca in a
+   * column that holds JwksCa.MAX_LENGTH characters.
+   */
+  @Test
+  public void testMySqlDdlKeysTheIssuerUrlHash() throws Exception {
+    final String sql = loadSql(AbstractDataSourceFactory.MYSQL_KNOXIDF_TRUSTED_OIDC_ISSUERS_TABLE_SQL);
+    assertTrue(sql, sql.matches("(?s).*\\bissuer_url_hash\\s+BINARY\\(32\\)\\s+AS \\(UNHEX\\(SHA2\\(RTRIM\\(issuer_url\\), 256\\)\\)\\) STORED.*"));
+    assertTrue(sql, sql.contains("UNIQUE (issuer_url_hash)"));
+    assertTrue(sql, sql.contains(") CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"));
+    assertTrue(sql, sql.matches("(?s).*\\bjwks_ca\\s+MEDIUMTEXT\\b.*"));
   }
 
   private static String loadSql(String fileName) throws IOException {

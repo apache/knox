@@ -19,6 +19,7 @@ package org.apache.knox.gateway.services.knoxidf.delegation;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.knox.gateway.database.AbstractDataSourceFactory;
+import org.apache.knox.gateway.database.DatabaseType;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -35,6 +36,7 @@ import java.sql.Statement;
 import java.util.UUID;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -200,6 +202,45 @@ public class DelegationPolicySchemaTest {
     expectConstraintViolation(h2Conn,
         "INSERT INTO DELEGATION_POLICY_RESOURCE_SCOPES (registration_id, resource_uri, scope) "
             + "VALUES ('" + UUID.randomUUID() + "', '/api/v1', 'read')");
+  }
+
+  @Test
+  public void testMySQLAndMariaDBUseTheMySQLDdl() {
+    assertEquals(AbstractDataSourceFactory.MYSQL_KNOXIDF_DELEGATION_POLICY_TABLES_SQL, DatabaseType.MYSQL.delegationPolicyTablesSql());
+    assertEquals(AbstractDataSourceFactory.MYSQL_KNOXIDF_DELEGATION_POLICY_TABLES_SQL, DatabaseType.MARIADB.delegationPolicyTablesSql());
+  }
+
+  /**
+   * Keys on the long actor_id, username, group_name and resource_uri columns exceed the 3072-byte InnoDB key
+   * limit with utf8mb4, and MySQL 8.x ignores inline REFERENCES clauses. So the MySQL script keys their hashes
+   * instead, compares values with a binary collation and declares the foreign keys at table level.
+   */
+  @Test
+  public void testMySqlDdlKeysHashesAndDeclaresTableLevelForeignKeys() throws Exception {
+    final String sql = loadSql(AbstractDataSourceFactory.MYSQL_KNOXIDF_DELEGATION_POLICY_TABLES_SQL).replaceAll("(?m)^\\s*--.*$", "");
+    for (String column : new String[]{"actor_id", "username", "group_name", "resource_uri"}) {
+      assertTrue(column, sql.matches("(?s).*\\b" + column + "_hash\\s+BINARY\\(32\\)\\s+AS \\(UNHEX\\(SHA2\\(RTRIM\\(" + column + "\\), 256\\)\\)\\) STORED.*"));
+    }
+    assertTrue(sql, sql.contains("UNIQUE (actor_authority, actor_id_hash)"));
+    assertTrue(sql, sql.contains("UNIQUE (registration_id, username_hash)"));
+    assertTrue(sql, sql.contains("UNIQUE (registration_id, group_name_hash)"));
+    assertTrue(sql, sql.contains("UNIQUE (registration_id, resource_uri_hash)"));
+    assertTrue(sql, sql.contains("UNIQUE (registration_id, resource_uri_hash, scope)"));
+    assertTrue(sql, sql.contains("REFERENCES DELEGATION_POLICY_RESOURCES(registration_id, resource_uri_hash) ON DELETE CASCADE"));
+
+    int tables = 0;
+    for (String statement : sql.split(";")) {
+      if (statement.trim().isEmpty()) {
+        continue;
+      }
+      tables++;
+      assertTrue(statement, statement.trim().endsWith(") CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"));
+      assertFalse(statement, statement.matches("(?s).*\\bNOT NULL\\s+REFERENCES\\b.*"));
+      if (!statement.contains("TABLE IF NOT EXISTS DELEGATION_POLICIES (")) {
+        assertTrue(statement, statement.contains("FOREIGN KEY (registration_id"));
+      }
+    }
+    assertEquals(5, tables);
   }
 
   private static void expectConstraintViolation(Connection conn, String sql) {

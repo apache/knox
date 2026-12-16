@@ -18,9 +18,6 @@
 # gateways, their gateway-site.xml and the tests are the same as in the PostgreSQL run.
 # It is opt-in (the 'test-ha-mysql' PR label), like the PostgreSQL run.
 #
-# Until KNOX-3636 is fixed, the gateways fail to start on MySQL: some KnoxIDF JDBC stores
-# do not support MySQL yet.
-#
 # The override:
 #   - adds a `mysql` service in place of `postgres`. MySQL starts with the token state
 #     tables as Knox created them before KNOX-3634 (knoxidf-ha/mysql-init.sql), so the
