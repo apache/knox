@@ -114,6 +114,8 @@ The buildTrustStore command in KnoxShell allows remote clients that only have ac
    buildTrustStore <knox-gateway-url> - downloads the given gateway server's public certificate and builds a trust store to be used by KnoxShell
         example: knoxshell.sh buildTrustStore https://localhost:8443/
 
+Authenticated users can also download the gateway truststore from the Knox Home Page or the `publicCert` endpoint of the [Metadata API](dev-guide/knox_metadata_api.md#public-certificate).
+
 ### Client Token Sessions ###
 Building on the Quickstart above we will drill into some of the token session details here and walk through another sample.
 

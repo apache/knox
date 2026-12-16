@@ -23,10 +23,10 @@ import static jakarta.ws.rs.core.MediaType.APPLICATION_XML;
 
 import java.io.IOException;
 import java.nio.file.Paths;
+import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.util.Arrays;
 import java.util.Collection;
@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 import jakarta.inject.Singleton;
 import jakarta.servlet.http.HttpServletRequest;
@@ -65,6 +66,7 @@ import org.apache.knox.gateway.services.registry.ServiceDefinitionRegistry;
 import org.apache.knox.gateway.services.security.AliasService;
 import org.apache.knox.gateway.services.security.AliasServiceException;
 import org.apache.knox.gateway.services.security.KeystoreService;
+import org.apache.knox.gateway.services.security.KeystoreServiceException;
 import org.apache.knox.gateway.services.security.token.impl.TokenMAC;
 import org.apache.knox.gateway.services.topology.TopologyService;
 import org.apache.knox.gateway.topology.Service;
@@ -86,10 +88,15 @@ public class KnoxMetadataResource {
   private static final String SNAPSHOT_VERSION_POSTFIX = "-SNAPSHOT";
   private static final Set<String> UNREAL_SERVICES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList("NAMENODE", "JOBTRACKER", "RESOURCEMANAGERAPI")));
 
+  private static final String CERT_TYPE_PEM = "pem";
+  private static final String CERT_TYPE_JKS = "jks";
+  private static final String CERT_TYPE_BCFKS = "bcfks";
+  private static final Set<String> CERT_TYPES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(CERT_TYPE_PEM, CERT_TYPE_JKS, CERT_TYPE_BCFKS)));
+  private static final String LOCAL_CERT_SOURCE = "local";
+  private static final String CLIENT_TRUST_FILE_PREFIX = "gateway-client-trust";
+
   private Set<String> pinnedTopologies;
-  private java.nio.file.Path pemFilePath;
-  private java.nio.file.Path jksFilePath;
-  private java.nio.file.Path bcfksFilePath;
+  private final Map<String, java.nio.file.Path> certFilePaths = new ConcurrentHashMap<>();
 
   @Context
   private HttpServletRequest request;
@@ -150,26 +157,56 @@ public class KnoxMetadataResource {
   @Produces(APPLICATION_OCTET_STREAM)
   @Path("publicCert")
   public Response getPublicCertification(@QueryParam("type") @DefaultValue("pem") String certType) throws Exception {
-    final GatewayConfig config = (GatewayConfig) request.getServletContext().getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE);
-    final Certificate[] certificateChain = config.isSSLEnabled() ? getPublicCertificates() : getSigningkeyCerts(config);
-    if (certificateChain != null) {
-      final java.nio.file.Path certFilePath;
-      if ("pem".equals(certType)) {
-        certFilePath = generateCertificatePem(certificateChain, config);
-      } else if ("jks".equals(certType)) {
-        certFilePath = generateCertificateJks(certificateChain, config);
-      } else if ("bcfks".equals(certType)) {
-        certFilePath = generateCertificateBcfks(certificateChain, config);
-      } else {
-        return generateFailureFileDownloadResponse(Status.BAD_REQUEST, "Invalid certification type provided!");
-      }
-      if (certFilePath != null && certFilePath.toFile().exists()) {
-        return generateSuccessFileDownloadResponse(certFilePath);
-      }
-      return generateFailureFileDownloadResponse(Status.SERVICE_UNAVAILABLE,
-          "Could not generate " + certType.toUpperCase(Locale.ROOT) + " public certificate");
+    if (!CERT_TYPES.contains(certType)) {
+      return generateFailureFileDownloadResponse(Status.BAD_REQUEST, "Invalid certification type provided!");
     }
-    return generateFailureFileDownloadResponse(Status.SERVICE_UNAVAILABLE, "Could not generate public certificate");
+    final GatewayConfig config = (GatewayConfig) request.getServletContext().getAttribute(GatewayConfig.GATEWAY_CONFIG_ATTRIBUTE);
+    final String certSource = resolveCertificateSource(config);
+    final String cacheKey = certSource + "|" + certType;
+    java.nio.file.Path certFilePath = getCachedCertificateFile(cacheKey);
+    if (certFilePath == null) {
+      synchronized (certFilePaths) {
+        certFilePath = getCachedCertificateFile(cacheKey);
+        if (certFilePath == null) {
+          final Certificate[] certificateChain = config.isSSLEnabled() ? getPublicCertificates(certSource, config) : getSigningkeyCerts(config);
+          if (certificateChain == null) {
+            return generateFailureFileDownloadResponse(Status.SERVICE_UNAVAILABLE, "Could not generate public certificate");
+          }
+          certFilePath = generateCertificateFile(certificateChain, certType, getCertificateFilePath(certSource, certType, config));
+          if (certFilePath == null) {
+            return generateFailureFileDownloadResponse(Status.SERVICE_UNAVAILABLE,
+                "Could not generate " + certType.toUpperCase(Locale.ROOT) + " public certificate");
+          }
+          certFilePaths.put(cacheKey, certFilePath);
+        }
+      }
+    }
+    return generateSuccessFileDownloadResponse(certFilePath, CLIENT_TRUST_FILE_PREFIX + "." + certType);
+  }
+
+  private String resolveCertificateSource(GatewayConfig config) {
+    if (config.isSSLEnabled()) {
+      final String requestedHost = request.getServerName() == null ? "" : request.getServerName().toLowerCase(Locale.ROOT);
+      final String requestedEndpoint = requestedHost + ":" + request.getServerPort();
+      for (String allowedEndpoint : config.getMetadataPublicCertAllowedHosts()) {
+        if (allowedEndpoint.equals(requestedEndpoint)) {
+          return allowedEndpoint;
+        }
+      }
+    }
+    return LOCAL_CERT_SOURCE;
+  }
+
+  private java.nio.file.Path getCachedCertificateFile(String cacheKey) {
+    final java.nio.file.Path cached = certFilePaths.get(cacheKey);
+    return cached != null && cached.toFile().exists() ? cached : null;
+  }
+
+  private java.nio.file.Path getCertificateFilePath(String certSource, String certType, GatewayConfig config) {
+    final String fileName = LOCAL_CERT_SOURCE.equals(certSource)
+        ? CLIENT_TRUST_FILE_PREFIX + "." + certType
+        : CLIENT_TRUST_FILE_PREFIX + "-" + certSource.replaceAll("[^a-z0-9.-]", "_") + "." + certType;
+    return Paths.get(config.getGatewaySecurityDir(), fileName);
   }
 
   private Certificate[] getSigningkeyCerts(final GatewayConfig config) throws Exception {
@@ -178,9 +215,9 @@ public class KnoxMetadataResource {
     return keystoreService.getSigningKeystore().getCertificateChain(config.getSigningKeyAlias());
   }
 
-  private Response generateSuccessFileDownloadResponse(java.nio.file.Path publicCertFilePath) {
+  private Response generateSuccessFileDownloadResponse(java.nio.file.Path publicCertFilePath, String downloadFileName) {
     final ResponseBuilder responseBuilder = Response.ok(publicCertFilePath.toFile());
-    responseBuilder.header("Content-Disposition", "attachment;filename=" + publicCertFilePath.getFileName().toString());
+    responseBuilder.header("Content-Disposition", "attachment;filename=" + downloadFileName);
     return responseBuilder.build();
   }
 
@@ -190,61 +227,59 @@ public class KnoxMetadataResource {
     return responseBuilder.build();
   }
 
-  private Certificate[] getPublicCertificates() {
+  private Certificate[] getPublicCertificates(String certSource, GatewayConfig config) {
+    final GatewayServices gatewayServices = (GatewayServices) request.getServletContext().getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE);
+    if (gatewayServices == null) {
+      return null;
+    }
+    return LOCAL_CERT_SOURCE.equals(certSource)
+        ? getGatewayIdentityCertificates(gatewayServices, config)
+        : fetchPublicCertificates(gatewayServices, certSource);
+  }
+
+  private Certificate[] getGatewayIdentityCertificates(GatewayServices gatewayServices, GatewayConfig config) {
     try {
-      final GatewayServices gatewayServices = (GatewayServices) request.getServletContext().getAttribute(GatewayServices.GATEWAY_SERVICES_ATTRIBUTE);
-      if (gatewayServices != null) {
-        final AliasService aliasService = gatewayServices.getService(ServiceType.ALIAS_SERVICE);
-        char[] trustStorePassword = aliasService.getPasswordFromAliasForGateway(TruststorePasswordSetter.TRUSTSTORE_PASSWORD_ALIAS);
-        return X509CertificateUtil.fetchPublicCertsFromServer(request.getRequestURL().toString(), trustStorePassword, true, null);
+      final KeystoreService keystoreService = gatewayServices.getService(ServiceType.KEYSTORE_SERVICE);
+      final KeyStore identityKeystore = keystoreService.getKeystoreForGateway();
+      if (identityKeystore == null) {
+        return null;
       }
+      final String identityKeyAlias = config.getIdentityKeyAlias();
+      final Certificate[] certificateChain = identityKeystore.getCertificateChain(identityKeyAlias);
+      if (certificateChain != null && certificateChain.length > 0) {
+        return certificateChain;
+      }
+      final Certificate certificate = identityKeystore.getCertificate(identityKeyAlias);
+      return certificate == null ? null : new Certificate[] { certificate };
+    } catch (KeystoreServiceException | KeyStoreException e) {
+      LOG.failedToFetchPublicCert(e.getMessage(), e);
+      return null;
+    }
+  }
+
+  private Certificate[] fetchPublicCertificates(GatewayServices gatewayServices, String allowedEndpoint) {
+    try {
+      final AliasService aliasService = gatewayServices.getService(ServiceType.ALIAS_SERVICE);
+      final char[] trustStorePassword = aliasService.getPasswordFromAliasForGateway(TruststorePasswordSetter.TRUSTSTORE_PASSWORD_ALIAS);
+      return X509CertificateUtil.fetchPublicCertsFromServer("https://" + allowedEndpoint, trustStorePassword, true, null);
     } catch (Exception e) {
       LOG.failedToFetchPublicCert(e.getMessage(), e);
-    }
-    return null;
-  }
-
-  private java.nio.file.Path generateCertificatePem(Certificate[] certificateChain, GatewayConfig gatewayConfig) {
-    if (pemFilePath != null && pemFilePath.toFile().exists()) {
-      return pemFilePath;
-    }
-    final java.nio.file.Path candidate = Paths.get(gatewayConfig.getGatewaySecurityDir(), "gateway-client-trust.pem");
-    try {
-      X509CertificateUtil.writeCertificatesToFile(certificateChain, candidate.toFile());
-      pemFilePath = candidate;
-      return pemFilePath;
-    } catch (CertificateEncodingException | IOException e) {
-      LOG.failedToGeneratePublicCert("PEM", e.getMessage(), e);
       return null;
     }
   }
 
-  private java.nio.file.Path generateCertificateJks(Certificate[] certificateChain, GatewayConfig gatewayConfig) {
-    if (jksFilePath != null && jksFilePath.toFile().exists()) {
-      return jksFilePath;
-    }
-    final java.nio.file.Path candidate = Paths.get(gatewayConfig.getGatewaySecurityDir(), "gateway-client-trust.jks");
+  private java.nio.file.Path generateCertificateFile(Certificate[] certificateChain, String certType, java.nio.file.Path certFilePath) {
     try {
-      X509CertificateUtil.writeCertificatesToJks(certificateChain, candidate.toFile(), null);
-      jksFilePath = candidate;
-      return jksFilePath;
+      if (CERT_TYPE_PEM.equals(certType)) {
+        X509CertificateUtil.writeCertificatesToFile(certificateChain, certFilePath.toFile());
+      } else if (CERT_TYPE_JKS.equals(certType)) {
+        X509CertificateUtil.writeCertificatesToJks(certificateChain, certFilePath.toFile(), null);
+      } else {
+        X509CertificateUtil.writeCertificatesToBcfks(certificateChain, certFilePath.toFile(), null);
+      }
+      return certFilePath.toFile().exists() ? certFilePath : null;
     } catch (IOException | KeyStoreException | NoSuchAlgorithmException | CertificateException e) {
-      LOG.failedToGeneratePublicCert("JKS", e.getMessage(), e);
-      return null;
-    }
-  }
-
-  private java.nio.file.Path generateCertificateBcfks(Certificate[] certificateChain, GatewayConfig gatewayConfig) {
-    if (bcfksFilePath != null && bcfksFilePath.toFile().exists()) {
-      return bcfksFilePath;
-    }
-    final java.nio.file.Path candidate = Paths.get(gatewayConfig.getGatewaySecurityDir(), "gateway-client-trust.bcfks");
-    try {
-      X509CertificateUtil.writeCertificatesToBcfks(certificateChain, candidate.toFile(), null);
-      bcfksFilePath = candidate;
-      return bcfksFilePath;
-    } catch (IOException | KeyStoreException | NoSuchAlgorithmException | CertificateException e) {
-      LOG.failedToGeneratePublicCert("BCFKS", e.getMessage(), e);
+      LOG.failedToGeneratePublicCert(certType.toUpperCase(Locale.ROOT), e.getMessage(), e);
       return null;
     }
   }

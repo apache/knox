@@ -308,6 +308,10 @@ public interface GatewayConfig {
 
   String getFrontendUrl();
 
+  default Set<String> getMetadataPublicCertAllowedHosts() {
+    return Collections.emptySet();
+  }
+
   boolean isClientAuthNeeded();
 
   boolean isTopologyExcludedFromClientAuth(String topologyName);

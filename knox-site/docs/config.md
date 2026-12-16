@@ -113,6 +113,7 @@ Property    | Description | Default
 `gateway.services.dir`|The directory within `GATEWAY_HOME` that contains the gateway services definitions|`{GATEWAY_HOME}/services`
 `gateway.hadoop.conf.dir`|The directory within `GATEWAY_HOME` that contains the gateway configuration|`{GATEWAY_HOME}/conf`
 `gateway.frontend.url`|The URL that should be used during rewriting so that it can rewrite the URLs with the correct "frontend" URL|none
+`gateway.metadata.publiccert.allowed.hosts`|Comma-separated list of `host[:port]` entries for which the Metadata API `publicCert` endpoint returns the certificate chain of the accessed endpoint (e.g. a load balancer) instead of the gateway's own. See [Metadata API](dev-guide/knox_metadata_api.md#public-certificate).|empty
 `gateway.server.header.enabled`|Indicates whether Knox displays service info in HTTP response|`false`
 `gateway.xforwarded.enabled`|Indicates whether support for some X-Forwarded-* headers is enabled|`true`
 `gateway.trust.all.certs`|Indicates whether all presented client certs should establish trust|`false`
