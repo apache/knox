@@ -1,6 +1,6 @@
 From: ${release-manager}@apache.org
 To: dev@${gateway-project}.apache.org
-Subject: [VOTE] Release ${gateway-name} ${gateway-version}
+Subject: [VOTE] Release ${gateway-name} ${gateway-version} RC${rc}
 
 A candidate for the ${gateway-name} ${gateway-version} release is available at:
 
@@ -8,8 +8,11 @@ https://dist.apache.org/repos/dist/dev/${gateway-project}/${gateway-project}-${g
 
 The release candidate is a zip archive of the sources in:
 
-https://https://gitbox.apache.org/repos/asf/knox.git
-Branch v${gateway-version} (git checkout -b v${gateway-version})
+https://gitbox.apache.org/repos/asf/knox.git
+Tag v${gateway-version}-RC${rc} (git checkout v${gateway-version}-RC${rc})
+Commit ${git-commit}
+
+The list of changes is in the CHANGES file in the candidate directory above.
 
 The KEYS file for signature validation is available at: https://dist.apache.org/repos/dist/release/knox/KEYS
 
