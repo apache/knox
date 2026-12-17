@@ -17,6 +17,7 @@
  */
 package org.apache.knox.gateway.topology.simple;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.ArrayList;
@@ -51,7 +52,9 @@ public class SimpleDescriptorImpl implements SimpleDescriptor {
     @JsonProperty("provision-encrypt-query-string-credential")
     private boolean provisionEncryptQueryStringCredential = true;
 
+    // omitted when false so that descriptors stay readable by Knox versions not knowing this property
     @JsonProperty("reloadable-listener")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean reloadableListener;
 
     @JsonProperty("services")

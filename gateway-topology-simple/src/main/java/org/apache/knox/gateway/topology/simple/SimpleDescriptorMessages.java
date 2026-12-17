@@ -84,4 +84,7 @@ public interface SimpleDescriptorMessages {
 
     @Message(level = MessageLevel.WARN, text = "Skipping read only descriptor: {0}.")
     void skipReadOnlyDescriptor(String name);
+
+    @Message(level = MessageLevel.WARN, text = "Ignoring unknown property \"{0}\" in descriptor {1}")
+    void ignoringUnknownDescriptorProperty(String propertyName, String descriptorPath);
 }

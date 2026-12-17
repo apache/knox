@@ -85,6 +85,18 @@ public class HadoopXmlResourceParserTest {
   }
 
   @Test
+  public void testReloadableListenerIsSerializedOnlyIfEnabled() throws Exception {
+    final String testConfigPath = this.getClass().getClassLoader().getResource("testDescriptor.xml").getPath();
+    final Iterator<SimpleDescriptor> descriptorsIterator = hadoopXmlResourceParser.parse(testConfigPath).getDescriptors().iterator();
+    // topology1 does not enable it -> the property must not be written (older Knox versions fail on unknown properties)
+    final String topology1Json = JsonUtils.renderAsJsonString(descriptorsIterator.next());
+    assertFalse(topology1Json.contains("reloadable-listener"));
+    // topology2 sets reloadableListener=true
+    final String topology2Json = JsonUtils.renderAsJsonString(descriptorsIterator.next());
+    assertTrue(topology2Json.contains("\"reloadable-listener\" : true"));
+  }
+
+  @Test
   public void testFilteredDescriptorName() throws Exception {
     readOnlyTopologies.add("topology1");
     final String testConfigPath = this.getClass().getClassLoader().getResource("testDescriptor.xml").getPath();
