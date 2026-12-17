@@ -1,4 +1,30 @@
 ------------------------------------------------------------------------------
+Release Notes - Apache Knox - Version 2.1.2
+------------------------------------------------------------------------------
+
+** Improvement
+    * [KNOX-3447] - Harden ServiceDefinitionUnmarshaller
+    * [KNOX-3450] - Add Transfer-Encoding to set of excluded headers in PassAllHeadersDispatch
+    * [KNOX-3510] - Add path normalization to URLDecodingDispatch
+    * [KNOX-3601] - JWTFederationFilter accepts a CLIENT_ID client_secret as a direct access token
+
+** Bug
+    * [KNOX-3429] - knox-<version>-src.zip can balloon far beyond its expected size (~40 MB -> GBs) and fail to stage to the Apache dist repo.
+    * [KNOX-3488] - Harden original-url cookie validation
+    * [KNOX-3567] - requestExcludeHeaders should be case insensitive
+    * [KNOX-3625] - Fix WebAppSec X-Frame-Options and security header filter configuration
+    * [KNOX-3639] - Exclude remaining generated files from the source release and fix the release vote template
+
+** Task
+    * [KNOX-3430] - Deprecate AccessTokenFederationFilter
+    * [KNOX-3607] - Harden PathAcls
+    * [KNOX-3608] - Normalize outbound actor headers in ConfigurableDispatch
+    * [KNOX-3612] - Align webshell token validation with server-managed token state
+    * [KNOX-3613] - Restrict KnoxShellTable JSON import to table data
+    * [KNOX-3617] - Improve pac4j session cookie encryption
+
+
+------------------------------------------------------------------------------
 Release Notes - Apache Knox - Version 2.1.1
 ------------------------------------------------------------------------------
 
