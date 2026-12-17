@@ -16,6 +16,7 @@
  */
 package org.apache.knox.gateway.topology.simple;
 
+import org.apache.knox.gateway.util.JsonUtils;
 import org.junit.Test;
 
 import java.io.File;
@@ -112,8 +113,63 @@ public class SimpleDescriptorFactoryTest {
         assertFalse(parseDescriptorContent("yml", "---\nprovider-config-ref: pc\n").isReloadableListener());
     }
 
+    @Test
+    public void testSerializeReloadableListener() throws Exception {
+        final SimpleDescriptorImpl descriptor = new SimpleDescriptorImpl();
+        descriptor.setProviderConfig("pc");
+
+        String json = JsonUtils.renderAsJsonString(descriptor);
+        assertFalse(json.contains("reloadable-listener"));
+        assertFalse(parseDescriptorContent("json", json).isReloadableListener());
+
+        descriptor.setReloadableListener(true);
+        json = JsonUtils.renderAsJsonString(descriptor);
+        assertTrue(json.contains("reloadable-listener"));
+        assertTrue(parseDescriptorContent("json", json).isReloadableListener());
+    }
+
+    @Test
+    public void testParseIgnoresUnknownProperties() throws Exception {
+        final String json = "{\"unknown-scalar\":true," +
+                            "\"unknown-object\":{\"nested\":[1,{\"deeper\":\"x\"}]}," +
+                            "\"unknown-array\":[\"a\",\"b\"]," +
+                            "\"provider-config-ref\":\"pc\"," +
+                            "\"services\":[{\"name\":\"WEBHDFS\",\"unknown-service-property\":{\"a\":\"b\"}," +
+                            "\"urls\":[\"http://host:50070/webhdfs\"]}]," +
+                            "\"read-only\":true}";
+        assertUnknownPropertiesIgnored(parseDescriptorContent("json", json));
+
+        final String yaml = "---\n" +
+                            "unknown-scalar: true\n" +
+                            "unknown-object:\n" +
+                            "  nested:\n" +
+                            "    - 1\n" +
+                            "    - deeper: x\n" +
+                            "unknown-array:\n" +
+                            "  - a\n" +
+                            "  - b\n" +
+                            "provider-config-ref: pc\n" +
+                            "services:\n" +
+                            "  - name: WEBHDFS\n" +
+                            "    unknown-service-property:\n" +
+                            "      a: b\n" +
+                            "    urls:\n" +
+                            "      - http://host:50070/webhdfs\n" +
+                            "read-only: true\n";
+        assertUnknownPropertiesIgnored(parseDescriptorContent("yaml", yaml));
+    }
+
+    private void assertUnknownPropertiesIgnored(SimpleDescriptor sd) {
+        // the known properties around the skipped ones must still be parsed
+        assertEquals("pc", sd.getProviderConfig());
+        assertTrue(sd.isReadOnly());
+        assertEquals(1, sd.getServices().size());
+        assertEquals("WEBHDFS", sd.getServices().get(0).getName());
+        assertEquals(Collections.singletonList("http://host:50070/webhdfs"), sd.getServices().get(0).getURLs());
+    }
+
     private SimpleDescriptor parseDescriptorContent(String extension, String content) throws Exception {
-        final Path descriptor = Files.createTempFile("reloadable-listener-test", "." + extension);
+        final Path descriptor = Files.createTempFile("simple-descriptor-test", "." + extension);
         try {
             Files.write(descriptor, content.getBytes(StandardCharsets.UTF_8));
             return SimpleDescriptorFactory.parse(descriptor.toString());
