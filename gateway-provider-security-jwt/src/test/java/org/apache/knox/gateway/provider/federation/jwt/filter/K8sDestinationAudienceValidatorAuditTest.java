@@ -386,7 +386,7 @@ public class K8sDestinationAudienceValidatorAuditTest {
     final Map<String, String> params = new HashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
     params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
-    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "true");
+    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, "false");
     params.put(K8sDestinationAudienceValidator.SOURCE_SPIFFE_ID_HEADER_PARAM, SOURCE_SPIFFE_HEADER);
     params.put(K8sDestinationAudienceValidator.ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM, "true");
     params.put(K8sDestinationAudienceValidator.INGRESS_SOURCE_SPIFFE_IDS_PARAM, ingress);

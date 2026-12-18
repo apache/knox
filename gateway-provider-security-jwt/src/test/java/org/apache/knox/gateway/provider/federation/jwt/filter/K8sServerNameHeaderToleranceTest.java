@@ -88,7 +88,7 @@ public class K8sServerNameHeaderToleranceTest {
     params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
     if (tolerant) {
-      params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "true");
+      params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, "false");
     }
     return params;
   }
@@ -159,14 +159,14 @@ public class K8sServerNameHeaderToleranceTest {
   /**
    * That an unusable server name rejects at all predates this parameter and belongs to
    * {@link K8sDestinationAudienceValidatorTest}; this covers only the part that does not, namely
-   * that setting the parameter false explicitly is the same as never setting it.
+   * that setting the parameter true explicitly is the same as never setting it.
    */
   @Test
-  public void testSettingToleranceFalseRejectsExactlyAsLeavingItUnsetDoes() throws Exception {
-    final Map<String, String> explicitlyOff = params(false);
-    explicitlyOff.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "false");
+  public void testRequiringTheValueExplicitlyRejectsExactlyAsLeavingItUnsetDoes() throws Exception {
+    final Map<String, String> explicitlyRequired = params(false);
+    explicitlyRequired.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, "true");
 
-    for (final Map<String, String> params : List.of(params(false), explicitlyOff)) {
+    for (final Map<String, String> params : List.of(params(false), explicitlyRequired)) {
       final AudienceValidationResult result = validate(params, headers("10.42.0.17"), AUD_OTHER_SERVICE);
       assertFalse(result.isValid());
       assertTrue(result.message(), result.message().startsWith(
@@ -208,10 +208,31 @@ public class K8sServerNameHeaderToleranceTest {
   // ---- init() ----
 
   @Test
+  public void testInitThrowsOnAValueThatIsNeitherTrueNorFalse() {
+    // Boolean.parseBoolean reads anything but "true" as false, which here is the value that
+    // relaxes the check, so a typo must fail the topology rather than enable the skip.
+    for (final String value : List.of("flase", "no", "0", "True1")) {
+      final Map<String, String> params = params(false);
+      params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, value);
+      final ServletException e = assertThrows(ServletException.class, () -> init(params));
+      assertTrue(e.getMessage(), e.getMessage().contains("must be true or false"));
+    }
+  }
+
+  @Test
+  public void testInitAcceptsTrueAndFalseInAnyCaseAndWithSurroundingSpace() throws Exception {
+    for (final String value : List.of("TRUE", " true ", "False", " false ")) {
+      final Map<String, String> params = params(false);
+      params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, value);
+      init(params);
+    }
+  }
+
+  @Test
   public void testInitThrowsWhenToleranceIsOnWithoutTheServerNameHeader() {
     final Map<String, String> params = new LinkedHashMap<>();
     params.put(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM, SPIFFE_HEADER);
-    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "true");
+    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, "false");
     final ServletException e = assertThrows(ServletException.class, () -> init(params));
     assertTrue(e.getMessage(),
         e.getMessage().contains(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM));
@@ -221,7 +242,7 @@ public class K8sServerNameHeaderToleranceTest {
   public void testInitThrowsWhenToleranceIsOnWithoutTheNamespaceSource() {
     final Map<String, String> params = new LinkedHashMap<>();
     params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_PARAM, SERVER_NAME_HEADER);
-    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, "true");
+    params.put(K8sDestinationAudienceValidator.SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, "false");
     final ServletException e = assertThrows(ServletException.class, () -> init(params));
     assertTrue(e.getMessage(), e.getMessage()
         .contains(K8sDestinationAudienceValidator.NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM));

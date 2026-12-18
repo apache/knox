@@ -148,12 +148,15 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   public static final String SERVER_NAME_CLUSTER_SUFFIX_DEFAULT = ".svc.cluster.local";
 
   /**
-   * Whether an unusable destination server-name header skips the service-name comparison rather
-   * than failing the request. Defaults to {@code false}, which fails the request. Requires
-   * {@link #SERVER_NAME_HEADER_PARAM} and {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM}.
+   * Whether the destination server-name header must carry a usable value. Defaults to
+   * {@code true}, which fails a request whose header is absent, empty, unparseable or carried
+   * more than once. Setting it {@code false} skips the service-name comparison for such a request
+   * instead, and requires {@link #SERVER_NAME_HEADER_PARAM} and
+   * {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM} so the namespace survives the skip.
    */
-  public static final String SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM =
-      PARAM_PREFIX + "server.name.header.allow.invalid.value";
+  public static final String SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM =
+      PARAM_PREFIX + "server.name.header.value.required";
+  public static final boolean SERVER_NAME_HEADER_VALUE_REQUIRED_DEFAULT = true;
 
   /**
    * Name of the request header carrying the path to match against the {@code aud} entry's
@@ -372,7 +375,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   private boolean pathHeaderFromUrl;
   private List<ClusterDomain> clusterDomains;
   private boolean requireAllAudiencesMatch;
-  private boolean serverNameHeaderAllowInvalidValue;
+  private boolean serverNameHeaderValueRequired;
   private String audiencePathPrefix;
   private boolean dnsFormatEnabled;
   private String clusterDomain;
@@ -416,15 +419,15 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
     requireAllAudiencesMatch = Boolean.parseBoolean(filterConfig.getInitParameter(REQUIRE_ALL_AUDIENCES_MATCH_PARAM));
 
-    serverNameHeaderAllowInvalidValue =
-        Boolean.parseBoolean(filterConfig.getInitParameter(SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM));
-    if (serverNameHeaderAllowInvalidValue && serverNameHeader == null) {
-      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
-          SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, SERVER_NAME_HEADER_PARAM));
+    serverNameHeaderValueRequired = strictBooleanOrDefault(filterConfig,
+        SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, SERVER_NAME_HEADER_VALUE_REQUIRED_DEFAULT);
+    if (!serverNameHeaderValueRequired && serverNameHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is false but %s is not configured",
+          SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, SERVER_NAME_HEADER_PARAM));
     }
-    if (serverNameHeaderAllowInvalidValue && namespaceFromSpiffeIdHeader == null) {
-      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
-          SERVER_NAME_HEADER_ALLOW_INVALID_VALUE_PARAM, NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM));
+    if (!serverNameHeaderValueRequired && namespaceFromSpiffeIdHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is false but %s is not configured",
+          SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM));
     }
 
     audiencePathPrefix = blankToNull(filterConfig.getInitParameter(AUDIENCE_PATH_PREFIX_PARAM));
@@ -514,7 +517,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     }
 
     if (destination.serverNameUnusable()) {
-      if (!serverNameHeaderAllowInvalidValue) {
+      if (serverNameHeaderValueRequired) {
         return new AudienceValidationResult(false, "Missing or unparseable destination server name in header "
             + serverNameHeader + ": " + destination.rawServerName());
       }
@@ -997,6 +1000,25 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
   private static String blankToNull(final String value) {
     return (value == null || value.trim().isEmpty()) ? null : value.trim();
+  }
+
+  /**
+   * A boolean parameter that rejects a value which is neither {@code true} nor {@code false}.
+   * {@link Boolean#parseBoolean} reads anything else as false, which for a parameter whose false
+   * value relaxes a check would let a typo turn the relaxation on.
+   */
+  private static boolean strictBooleanOrDefault(final FilterConfig filterConfig, final String name,
+      final boolean defaultValue) throws ServletException {
+    final String value = filterConfig.getInitParameter(name);
+    if (value == null || value.trim().isEmpty()) {
+      return defaultValue;
+    }
+    final String trimmed = value.trim();
+    if (!"true".equalsIgnoreCase(trimmed) && !"false".equalsIgnoreCase(trimmed)) {
+      throw new ServletException(String.format(Locale.ROOT,
+          "%s must be true or false, but is: %s", name, value));
+    }
+    return Boolean.parseBoolean(trimmed);
   }
 
   private static String paramOrDefault(final FilterConfig filterConfig, final String name, final String defaultValue) {
