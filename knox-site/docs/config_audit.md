@@ -70,11 +70,51 @@ TARGET_SERVICE_NAME   | Name of Hadoop service. Can be empty if audit record is 
 USER_NAME             | Name of user that initiated session with Knox
 PROXY_USER_NAME       | Mapped user name. For detailed information read #[Identity Assertion].
 SYSTEM_USER_NAME      | Currently is empty.
-ACTION                | Type of action that was executed. Following actions are defined: authentication, authorization, redeploy, deploy, undeploy, identity-mapping, dispatch, access.
-RESOURCE_TYPE         | Type of resource for which action was executed. Following resource types are defined: uri, topology, principal.
+ACTION                | Type of action that was executed. Following actions are defined: authentication, authorization, redeploy, deploy, load, undeploy, identity-mapping, dispatch, access, webshell, delegation-lifecycle, token-exchange, audience-validation.
+RESOURCE_TYPE         | Type of resource for which action was executed. Following resource types are defined: uri, topology, principal, process, trusted-issuer, delegation-policy.
 RESOURCE_NAME         | Name of resource. For resource of type topology it is name of topology. For resource of type uri it is inbound or dispatch request path. For resource of type principal it is a name of mapped user.
-OUTCOME               | Action result type. Following outcomes are defined: success, failure, unavailable.
+OUTCOME               | Action result type. Following outcomes are defined: success, failure, unavailable, warning.
 LOGGING_MESSAGE       | Logging message. Contains additional tracking information.
+
+##### The audience-validation record #####
+
+A record whose ACTION is `audience-validation` is written by the request audience
+validator configured on the topology, one per request whose token carried an
+audience to check. Its OUTCOME is the result of that check and its RESOURCE_NAME
+is the inbound request path. What its LOGGING_MESSAGE contains is up to the
+validator; for the one Knox ships, see
+[Request Audience Validator](config_request_audience_validator.md).
+
+One message field is worth knowing generally: `aud_validation_rule` names which
+rule decided the check, and so which validator wrote the record and whose
+documentation describes its remaining fields.
+
+The audience check runs after the token's expiry and state checks but before the
+not-before, token-enabled and idle-timeout checks and before the signature is
+verified. So every value such a record reports was read from an unverified token,
+and a request that produced one with OUTCOME `success` can still be rejected
+afterwards. Where the ordering places the check is a property of the
+authentication filter, not of whichever validator is configured.
+
+##### Finding a token's later use from the id it was issued with #####
+
+A record that reports **issuing** a token carries the token's full Knox id; the
+token service's `token_exchange_minted` is one. A record that reports a token
+being **used** carries that same id shortened, so the two do not match as
+written. To search for a token's use, shorten its id the same way first.
+
+For the usual UUID-shaped id, the shortened form is everything before the first
+dash, then `...`, then everything after the last dash:
+
+    issued:   issued_token_jti=3f2a1b4c-9d8e-4f7a-b6c5-0a1b2c3d4e5f
+    search:   3f2a1b4c...0a1b2c3d4e5f
+
+For an id that is not UUID-shaped, it is the first three characters, then `...`,
+then the last three. An id shorter than seven characters is not shortened and
+can be searched as it is.
+
+The shortened form is what every record naming a token it did not issue uses, so
+one search finds all of them.
 
 #### Audit log rotation ####
 

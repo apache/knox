@@ -40,7 +40,7 @@ final class GrantTypeAuditing {
   }
 
   static void rejected(final HttpServletRequest request, final String grantType) {
-    auditor.audit(Action.AUTHENTICATION, DelegatedRequestAuditing.resourceName(request), ResourceType.URI,
+    auditor.audit(Action.AUTHENTICATION, JwtRequestAuditing.resourceName(request), ResourceType.URI,
         ActionOutcome.FAILURE,
         "event=token_grant grant_type=" + AllowedGrantTypes.auditName(grantType) + " reason=grant_type_not_allowed");
   }

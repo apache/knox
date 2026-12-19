@@ -21,6 +21,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -52,6 +53,13 @@ import org.apache.knox.gateway.util.SpiffeId;
  * <p>A token carrying a delegation {@code act} claim is always routed through this validator; see
  * {@link #validate(HttpServletRequest, JWT, List)}. A token with no {@code act} claim is too,
  * unless {@link #VALIDATE_AUDIENCES_WITHOUT_ACT_CLAIM_PARAM} is {@code false}.
+ *
+ * <p>A configured header is read only where the request needs its value: the destination
+ * namespace and service name whenever an entry is compared against the destination, the source
+ * identity when the actor-subject check runs or when an entry's host carries no namespace, and the
+ * request path only for an entry that specifies one. A header whose value is needed and carries
+ * nothing usable -- absent, empty, unparseable, or carried more than once -- fails the request;
+ * one whose value is not needed is not read.
  *
  * <p>Which segments are actually compared depends entirely on which of this validator's header
  * parameters are configured; for an entry in the second, custom form, the cluster-domain segment
@@ -138,6 +146,17 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    */
   public static final String SERVER_NAME_CLUSTER_SUFFIX_PARAM = PARAM_PREFIX + "server.name.cluster-suffix";
   public static final String SERVER_NAME_CLUSTER_SUFFIX_DEFAULT = ".svc.cluster.local";
+
+  /**
+   * Whether the destination server-name header must carry a usable value. Defaults to
+   * {@code true}, which fails a request whose header is absent, empty, unparseable or carried
+   * more than once. Setting it {@code false} skips the service-name comparison for such a request
+   * instead, and requires {@link #SERVER_NAME_HEADER_PARAM} and
+   * {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM} so the namespace survives the skip.
+   */
+  public static final String SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM =
+      PARAM_PREFIX + "server.name.header.value.required";
+  public static final boolean SERVER_NAME_HEADER_VALUE_REQUIRED_DEFAULT = true;
 
   /**
    * Name of the request header carrying the path to match against the {@code aud} entry's
@@ -250,11 +269,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * against the actor subject when
    * {@link #ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM} is enabled.
    *
-   * <p>When this parameter names a header, that header must be present and parseable as a
-   * SPIFFE id on every request, or audience validation fails, whether or not the value turns
-   * out to be needed for the {@code aud} entries actually presented. Every other header this
-   * validator is configured to read behaves the same way.
-   *
    * <p>The value of this header is trusted at face value, with no independent verification by
    * this filter. It must be populated only by a component trusted to set or overwrite it
    * correctly before the request reaches Knox; that trust must be established outside Knox.
@@ -313,6 +327,29 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       PARAM_PREFIX + "enforce.act.sub.service-account.matches.source.spiffeid";
 
   /**
+   * Comma-separated source SPIFFE ids identifying a request as having arrived through an
+   * ingress gateway, each like {@code spiffe://trust-domain/ns/namespace/sa/service-account}. No
+   * default.
+   */
+  public static final String INGRESS_SOURCE_SPIFFE_IDS_PARAM = PARAM_PREFIX + "ingress.source.spiffe-ids";
+
+  /**
+   * Whether an entry of {@link #INGRESS_SOURCE_SPIFFE_IDS_PARAM} matches on namespace and service
+   * account alone. Defaults to {@code false}, which compares the trust domain too.
+   */
+  public static final String INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM =
+      PARAM_PREFIX + "ingress.source.spiffe-ids.skip.trust.domain.match";
+
+  /**
+   * Whether {@link #ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM} is skipped when the source
+   * identity names one of {@link #INGRESS_SOURCE_SPIFFE_IDS_PARAM}, such a request carrying the
+   * gateway's own identity rather than the calling workload's. Defaults to {@code false}, which
+   * runs the comparison. Requires {@link #SOURCE_SPIFFE_ID_HEADER_PARAM} and a non-empty list.
+   */
+  public static final String ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM =
+      PARAM_PREFIX + "enforce.act.sub.except.for.ingress.source";
+
+  /**
    * Whether an actor subject that cannot be read as
    * {@code system:serviceaccount:<namespace>:<service-account-name>} fails validation
    * ({@code true}) or passes unchecked ({@code false}). Defaults to {@code false}, because only
@@ -338,6 +375,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   private boolean pathHeaderFromUrl;
   private List<ClusterDomain> clusterDomains;
   private boolean requireAllAudiencesMatch;
+  private boolean serverNameHeaderValueRequired;
   private String audiencePathPrefix;
   private boolean dnsFormatEnabled;
   private String clusterDomain;
@@ -345,6 +383,9 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   private boolean validateAudiencesWithoutActClaim;
   private boolean enforceActSubMatchesSourceSpiffeId;
   private boolean enforceActSubIsServiceAccount;
+  private List<SpiffeId> ingressSourceSpiffeIds;
+  private boolean ingressSourceSpiffeIdsSkipTrustDomainMatch;
+  private boolean enforceActSubExceptForIngressSource;
 
   @Override
   public void init(final FilterConfig filterConfig) throws Exception {
@@ -378,6 +419,17 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
     requireAllAudiencesMatch = Boolean.parseBoolean(filterConfig.getInitParameter(REQUIRE_ALL_AUDIENCES_MATCH_PARAM));
 
+    serverNameHeaderValueRequired = strictBooleanOrDefault(filterConfig,
+        SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, SERVER_NAME_HEADER_VALUE_REQUIRED_DEFAULT);
+    if (!serverNameHeaderValueRequired && serverNameHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is false but %s is not configured",
+          SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, SERVER_NAME_HEADER_PARAM));
+    }
+    if (!serverNameHeaderValueRequired && namespaceFromSpiffeIdHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is false but %s is not configured",
+          SERVER_NAME_HEADER_VALUE_REQUIRED_PARAM, NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM));
+    }
+
     audiencePathPrefix = blankToNull(filterConfig.getInitParameter(AUDIENCE_PATH_PREFIX_PARAM));
 
     // Defaults to true, so cannot use only Boolean.parseBoolean() to handle a missing definition.
@@ -399,6 +451,32 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     enforceActSubIsServiceAccount =
         Boolean.parseBoolean(filterConfig.getInitParameter(ENFORCE_ACT_SUB_IS_SERVICE_ACCOUNT_PARAM));
 
+    final String ingressSourceSpiffeIdsParam =
+        blankToNull(filterConfig.getInitParameter(INGRESS_SOURCE_SPIFFE_IDS_PARAM));
+    ingressSourceSpiffeIds = new ArrayList<>();
+    if (ingressSourceSpiffeIdsParam != null) {
+      for (final String entry : parseCommaSeparated(ingressSourceSpiffeIdsParam)) {
+        final Optional<SpiffeId> parsed = SpiffeId.parse(entry);
+        if (parsed.isEmpty()) {
+          throw new ServletException(String.format(Locale.ROOT,
+              "%s contains an invalid SPIFFE id entry: %s", INGRESS_SOURCE_SPIFFE_IDS_PARAM, entry));
+        }
+        ingressSourceSpiffeIds.add(lowerCased(parsed.get()));
+      }
+    }
+    ingressSourceSpiffeIdsSkipTrustDomainMatch = Boolean.parseBoolean(
+        filterConfig.getInitParameter(INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM));
+    enforceActSubExceptForIngressSource = Boolean.parseBoolean(
+        filterConfig.getInitParameter(ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM));
+    if (enforceActSubExceptForIngressSource && sourceSpiffeIdHeader == null) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
+          ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, SOURCE_SPIFFE_ID_HEADER_PARAM));
+    }
+    if (enforceActSubExceptForIngressSource && ingressSourceSpiffeIds.isEmpty()) {
+      throw new ServletException(String.format(Locale.ROOT, "%s is true but %s is not configured",
+          ENFORCE_ACT_SUB_EXCEPT_FOR_INGRESS_SOURCE_PARAM, INGRESS_SOURCE_SPIFFE_IDS_PARAM));
+    }
+
     if (enforceActSubMatchesSourceSpiffeId && sourceSpiffeIdHeader == null) {
       throw new ServletException(String.format(Locale.ROOT,
           "%s is true but %s is not configured", ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM,
@@ -409,19 +487,21 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   @Override
   public AudienceValidationResult validate(final HttpServletRequest request, final JWT token,
       final List<String> configuredAudiences) {
-    final AudienceValidationResult result = evaluate(request, token, configuredAudiences);
-    if (DelegatedRequestAuditing.isDelegated(token)) {
-      DelegatedRequestAuditing.audienceChecked(request, token, auditedDestination(request), result);
-    }
+    final RequestDestination destination = new RequestDestination(request);
+    final JwtRequestAuditing.AudienceCheck check = destination.auditedCheck();
+    final AudienceValidationResult result = evaluate(token, configuredAudiences, check, destination);
+    JwtRequestAuditing.audienceChecked(request, token, check, result);
     return result;
   }
 
-  private AudienceValidationResult evaluate(final HttpServletRequest request, final JWT token,
-      final List<String> configuredAudiences) {
+  private AudienceValidationResult evaluate(final JWT token, final List<String> configuredAudiences,
+      final JwtRequestAuditing.AudienceCheck check, final RequestDestination destination) {
     final boolean hasActClaim = token.getClaimAsObject(JWTToken.ACT_CLAIM) != null;
     if (!hasActClaim && !validateAudiencesWithoutActClaim) {
+      check.rule = JwtRequestAuditing.AudienceCheck.RULE_CONFIGURED_AUDIENCES;
       return AudienceValidationResult.of(AbstractJWTFilter.matchesConfiguredAudiences(token, configuredAudiences));
     }
+    check.rule = JwtRequestAuditing.AudienceCheck.RULE_K8S_SERVICE;
 
     final String[] audienceClaims = token.getAudienceClaims();
     if (audienceClaims == null || audienceClaims.length == 0) {
@@ -431,64 +511,52 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
               + " is true");
     }
 
-    final Optional<String> namespaceFromSpiffeId = namespaceFromSpiffeIdHeader == null
-        ? Optional.empty() : namespaceFromHeader(request);
-    if (namespaceFromSpiffeIdHeader != null && namespaceFromSpiffeId.isEmpty()) {
+    if (destination.destinationSpiffeIdUnusable()) {
       return new AudienceValidationResult(false, "Missing or unparseable destination SPIFFE id in header "
-          + namespaceFromSpiffeIdHeader + ": " + request.getHeader(namespaceFromSpiffeIdHeader));
+          + namespaceFromSpiffeIdHeader + ": " + destination.rawDestinationSpiffeId());
     }
 
-    final Optional<DestinationServiceName> destinationServiceName = serverNameHeader == null
-        ? Optional.empty() : destinationServiceNameFromHeader(request);
-    if (serverNameHeader != null && destinationServiceName.isEmpty()) {
-      return new AudienceValidationResult(false, "Missing or unparseable destination server name in header "
-          + serverNameHeader + ": " + request.getHeader(serverNameHeader));
+    if (destination.serverNameUnusable()) {
+      if (serverNameHeaderValueRequired) {
+        return new AudienceValidationResult(false, "Missing or unparseable destination server name in header "
+            + serverNameHeader + ": " + destination.rawServerName());
+      }
+      check.skipped.add(JwtRequestAuditing.AudienceCheck.SKIPPED_DEST_SERVICE_NAME);
     }
 
-    final Optional<SpiffeId> sourceSpiffeId = sourceSpiffeIdHeader == null
-        ? Optional.empty() : sourceSpiffeIdFromHeader(request);
-    if (sourceSpiffeIdHeader != null && sourceSpiffeId.isEmpty()) {
-      return new AudienceValidationResult(false, "Missing or unparseable source SPIFFE id in header "
-          + sourceSpiffeIdHeader + ": " + request.getHeader(sourceSpiffeIdHeader));
-    }
-
-    if (namespaceFromSpiffeId.isPresent() && destinationServiceName.isPresent()
-        && !namespaceFromSpiffeId.get().equals(destinationServiceName.get().namespace())) {
+    if (destination.namespaceSourcesDisagree()) {
       return new AudienceValidationResult(false,
-          "Destination namespace " + namespaceFromSpiffeId.get() + " from header " + namespaceFromSpiffeIdHeader
-              + " disagrees with namespace " + destinationServiceName.get().namespace() + " from header "
-              + serverNameHeader);
+          "Destination namespace " + destination.spiffeIdNamespace() + " from header "
+              + namespaceFromSpiffeIdHeader + " disagrees with namespace " + destination.serverNameNamespace()
+              + " from header " + serverNameHeader);
     }
 
-    if (enforceActSubMatchesSourceSpiffeId) {
-      final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
-      if (!actorChain.isEmpty()) {
+    final Optional<SpiffeId> sourceSpiffeId = destination.sourceSpiffeId();
+    if (enforceActSubMatchesSourceSpiffeId && hasActClaim) {
+      if (destination.sourceSpiffeIdUnusable()) {
+        return new AudienceValidationResult(false, "Missing or unparseable source SPIFFE id in header "
+            + sourceSpiffeIdHeader + ": " + destination.rawSourceSpiffeId());
+      }
+      if (enforceActSubExceptForIngressSource && isConfiguredIngressSource(sourceSpiffeId)) {
+        check.skipped.add(JwtRequestAuditing.AudienceCheck.SKIPPED_ACT_SUB_SOURCE_MATCH);
+      } else {
+        final List<Map<String, Object>> actorChain = TokenUtils.extractActorChain(token);
+        if (actorChain.isEmpty()) {
+          return new AudienceValidationResult(false,
+              "Token has an act claim that is not a JSON object, so the actor subject cannot be read to "
+                  + "compare against the source SPIFFE id, and " + ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM
+                  + " is true");
+        }
         final Optional<String> actSubFailure = actSubMatchFailureReason(actorChain.get(0), sourceSpiffeId.get());
         if (actSubFailure.isPresent()) {
           return new AudienceValidationResult(false, actSubFailure.get());
         }
-      } else if (hasActClaim) {
-        return new AudienceValidationResult(false,
-            "Token has an act claim that is not a JSON object, so the actor subject cannot be read to "
-                + "compare against the source SPIFFE id, and " + ENFORCE_ACT_SUB_MATCHES_SOURCE_SPIFFE_ID_PARAM
-                + " is true");
       }
     }
 
-    final Optional<String> requestPath = pathHeader == null ? Optional.empty() : pathFromHeader(request);
-    if (pathHeader != null && requestPath.isEmpty()) {
-      return new AudienceValidationResult(false, "Missing or unparseable destination path in header "
-          + pathHeader + ": " + request.getHeader(pathHeader));
-    }
-
-    final String namespace = namespaceFromSpiffeId.isPresent() ? namespaceFromSpiffeId.get()
-        : destinationServiceName.map(DestinationServiceName::namespace).orElse(null);
-    final String serviceName = destinationServiceName.map(DestinationServiceName::serviceName).orElse(null);
-    final String path = requestPath.orElse(null);
-
     if (requireAllAudiencesMatch) {
       for (final String audienceClaim : audienceClaims) {
-        final Optional<String> failure = matchFailureReason(audienceClaim, namespace, serviceName, path, sourceSpiffeId);
+        final Optional<String> failure = matchFailureReason(audienceClaim, destination, sourceSpiffeId);
         if (failure.isPresent()) {
           return new AudienceValidationResult(false, failure.get());
         }
@@ -498,7 +566,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
     String lastFailureReason = null;
     for (final String audienceClaim : audienceClaims) {
-      final Optional<String> failure = matchFailureReason(audienceClaim, namespace, serviceName, path, sourceSpiffeId);
+      final Optional<String> failure = matchFailureReason(audienceClaim, destination, sourceSpiffeId);
       if (failure.isEmpty()) {
         return AudienceValidationResult.of(true);
       }
@@ -517,33 +585,20 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * is evaluated only as the custom form.
    *
    * @param audienceClaim the single {@code aud} claim entry being checked against the destination
-   * @param namespace the destination namespace to compare against, or {@code null} exactly when
-   *     no destination-namespace source is configured at all -- that is, both
-   *     {@link #NAMESPACE_FROM_SPIFFE_ID_HEADER_PARAM} and {@link #SERVER_NAME_HEADER_PARAM} are
-   *     unset. This is a configuration-time fact, not a per-request one: a configured source whose
-   *     header is merely missing or unparseable on a given request fails validation earlier, in
-   *     {@link #validate(HttpServletRequest, JWT, List)}, before this method is ever reached, so by
-   *     the time {@code namespace} is {@code null} here it can only mean no source was configured.
-   *     That distinction is exactly what {@link #dnsMatchFailureReason} relies on: a namespace-less
-   *     DNS-form host is rejected when {@code namespace} is {@code null}, which is the one case in
-   *     this class where a segment with no configured source is still compared against instead of
-   *     being skipped -- see the class javadoc.
-   * @param serviceName the destination service name to compare against, or {@code null} if
-   *     {@link #SERVER_NAME_HEADER_PARAM} is not configured
-   * @param requestPath the destination request path to compare against, or {@code null} if
-   *     {@link #PATH_HEADER_PARAM} is not configured
-   * @param sourceSpiffeId the source workload's SPIFFE id, present only if
-   *     {@link #SOURCE_SPIFFE_ID_HEADER_PARAM} is configured; supplies the namespace for a
-   *     namespace-less DNS-form host
+   * @param destination the destination segments to compare against; see
+   *     {@link RequestDestination}
+   * @param sourceSpiffeId the source workload's SPIFFE id, empty when its header is not
+   *     configured or carried nothing usable; supplies the namespace for a namespace-less
+   *     DNS-form host
    * @return the failure reason, or {@link Optional#empty()} if {@code audienceClaim} matches
    */
-  private Optional<String> matchFailureReason(final String audienceClaim, final String namespace,
-      final String serviceName, final String requestPath, final Optional<SpiffeId> sourceSpiffeId) {
+  private Optional<String> matchFailureReason(final String audienceClaim,
+      final RequestDestination destination, final Optional<SpiffeId> sourceSpiffeId) {
     Optional<String> dnsFailure = Optional.of("the k8s service DNS name form is disabled");
     if (dnsFormatEnabled) {
       final Optional<AudienceResource> dnsParsed = AudienceResource.parseDnsForm(audienceClaim, clusterDomain);
       dnsFailure = dnsParsed.isPresent()
-          ? dnsMatchFailureReason(dnsParsed.get(), namespace, serviceName, requestPath, sourceSpiffeId)
+          ? dnsMatchFailureReason(dnsParsed.get(), destination, sourceSpiffeId)
           : Optional.of("does not parse as a k8s service DNS name");
       if (dnsFailure.isEmpty()) {
         return Optional.empty();
@@ -552,7 +607,7 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
 
     final Optional<AudienceResource> customParsed = AudienceResource.parseCustomForm(audienceClaim, audiencePathPrefix);
     final Optional<String> customFailure = customParsed.isPresent()
-        ? customMatchFailureReason(customParsed.get(), namespace, serviceName, requestPath)
+        ? customMatchFailureReason(customParsed.get(), destination)
         : Optional.of("does not parse as a custom form destination URL");
     if (customFailure.isEmpty()) {
       return Optional.empty();
@@ -567,14 +622,37 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   }
 
   /**
+   * Whether {@code sourceSpiffeId} names one of the configured ingress identities: namespace and
+   * service account must match an entry, and the trust domain too unless
+   * {@link #INGRESS_SOURCE_SPIFFE_IDS_SKIP_TRUST_DOMAIN_MATCH_PARAM} is on. An absent value names
+   * no identity, so a header carrying nothing usable is never read as the ingress.
+   */
+  private boolean isConfiguredIngressSource(final Optional<SpiffeId> sourceSpiffeId) {
+    if (sourceSpiffeId.isEmpty()) {
+      return false;
+    }
+    final SpiffeId source = sourceSpiffeId.get();
+    for (final SpiffeId allowed : ingressSourceSpiffeIds) {
+      if (allowed.namespace().equals(source.namespace())
+          && allowed.serviceAccount().equals(source.serviceAccount())
+          && (ingressSourceSpiffeIdsSkipTrustDomainMatch
+              || allowed.trustDomain().equals(source.trustDomain()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * A namespace-less host (one label) takes its namespace from {@code sourceSpiffeId} and that
    * value must equal {@code namespace}; with no destination namespace configured there is nothing
    * to compare it against, so the entry does not match, even though the general rule in this class
    * is that a segment with no configured source is not compared.
    */
   private Optional<String> dnsMatchFailureReason(final AudienceResource candidate,
-      final String namespace, final String serviceName, final String requestPath,
-      final Optional<SpiffeId> sourceSpiffeId) {
+      final RequestDestination destination, final Optional<SpiffeId> sourceSpiffeId) {
+    final String namespace = destination.namespace();
+    final String serviceName = destination.serviceName();
     final String candidateNamespace;
     if (candidate.namespace() != null) {
       candidateNamespace = candidate.namespace();
@@ -593,14 +671,13 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       return Optional.of("service name " + candidate.serviceName() + " does not match destination service name "
           + serviceName);
     }
-    if (!matchesPath(candidate.resourcePathRaw(), candidate.resourcePathEncoded(), requestPath)) {
-      return Optional.of("path does not match request path");
-    }
-    return Optional.empty();
+    return pathFailureReason(candidate, destination);
   }
 
-  private Optional<String> customMatchFailureReason(final AudienceResource candidate, final String namespace,
-      final String serviceName, final String requestPath) {
+  private Optional<String> customMatchFailureReason(final AudienceResource candidate,
+      final RequestDestination destination) {
+    final String namespace = destination.namespace();
+    final String serviceName = destination.serviceName();
     if (!matchesClusterDomain(candidate)) {
       return Optional.of("cluster domain " + candidate.host() + ":" + candidate.effectivePort()
           + " is not an allowed cluster domain");
@@ -612,28 +689,33 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       return Optional.of("service name " + candidate.serviceName() + " does not match destination service name "
           + serviceName);
     }
-    if (!matchesPath(candidate.resourcePathRaw(), candidate.resourcePathEncoded(), requestPath)) {
-      return Optional.of("path does not match request path");
-    }
-    return Optional.empty();
+    return pathFailureReason(candidate, destination);
   }
 
   /**
-   * A {@code null} requestPath means the path header is not configured, so the path is not
-   * compared at all. A candidate resource path of exactly {@code "/"} (or, by the time this is
-   * reached, no path at all -- see {@link AudienceResource}) is a wildcard that matches any
-   * requestPath, including a configured and populated one -- a different condition from the path
-   * not being compared, since here the path header may be present and the {@code aud} entry still
-   * declined to constrain the path. This is intentional, not an oversight: see the class javadoc's
-   * note on why a path-less entry means "the whole service" rather than being treated as under-
-   * specified.
+   * The failure reason for an entry's resource path. An entry with no resource path parses to one
+   * of exactly {@code "/"} -- {@link AudienceResource} normalizes it, so there is no separate
+   * empty case here -- and that is a wildcard matching any request path; see the class javadoc on
+   * why that means "the whole service". Such an entry never needs the path header read. An entry
+   * that does specify a path fails when the header carried no usable value.
    */
-  private static boolean matchesPath(final String resourcePathRaw, final String resourcePathEncoded,
-      final String requestPath) {
-    if (requestPath == null || "/".equals(resourcePathRaw)) {
-      return true;
+  private static Optional<String> pathFailureReason(final AudienceResource candidate,
+      final RequestDestination destination) {
+    if ("/".equals(candidate.resourcePathRaw())) {
+      return Optional.empty();
     }
-    return requestPath.equals(resourcePathRaw) || requestPath.equals(resourcePathEncoded);
+    if (destination.pathNotCompared()) {
+      return Optional.empty();
+    }
+    if (destination.pathUnusable()) {
+      return Optional.of("the path header carried no usable value and this entry specifies a resource path");
+    }
+    final String requestPath = destination.path();
+    if (requestPath.equals(candidate.resourcePathRaw())
+        || requestPath.equals(candidate.resourcePathEncoded())) {
+      return Optional.empty();
+    }
+    return Optional.of("path does not match request path");
   }
 
   private boolean matchesClusterDomain(final AudienceResource candidate) {
@@ -646,21 +728,34 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
   }
 
   /**
+   * The one value of a trusted header, or {@code null} when it is absent, empty, or carried more
+   * than once.
+   */
+  private static String trustedHeaderValue(final HttpServletRequest request, final String headerName) {
+    final Enumeration<String> values = request.getHeaders(headerName);
+    if (values == null || !values.hasMoreElements()) {
+      return null;
+    }
+    final String value = values.nextElement();
+    return (values.hasMoreElements() || value == null || value.isEmpty()) ? null : value;
+  }
+
+  /**
    * The SPIFFE id's namespace, lower-cased to match {@link AudienceResource#namespace()} and
    * {@link DestinationServiceName#namespace()} so every namespace comparison in this class is a
    * plain, case-sensitive {@code equals}.
    */
   private Optional<String> namespaceFromHeader(final HttpServletRequest request) {
-    final String headerValue = request.getHeader(namespaceFromSpiffeIdHeader);
-    if (headerValue == null || headerValue.isEmpty()) {
+    final String headerValue = trustedHeaderValue(request, namespaceFromSpiffeIdHeader);
+    if (headerValue == null) {
       return Optional.empty();
     }
     return SpiffeId.parse(headerValue).map(id -> id.namespace().toLowerCase(Locale.ROOT));
   }
 
   private Optional<DestinationServiceName> destinationServiceNameFromHeader(final HttpServletRequest request) {
-    final String headerValue = request.getHeader(serverNameHeader);
-    if (headerValue == null || headerValue.isEmpty()) {
+    final String headerValue = trustedHeaderValue(request, serverNameHeader);
+    if (headerValue == null) {
       return Optional.empty();
     }
     return DestinationServiceName.parse(headerValue, serverNameClusterSuffix);
@@ -675,17 +770,16 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
    * compares it.
    */
   private Optional<SpiffeId> sourceSpiffeIdFromHeader(final HttpServletRequest request) {
-    final String headerValue = request.getHeader(sourceSpiffeIdHeader);
-    if (headerValue == null || headerValue.isEmpty()) {
+    final String headerValue = trustedHeaderValue(request, sourceSpiffeIdHeader);
+    if (headerValue == null) {
       return Optional.empty();
     }
-    return SpiffeId.parse(headerValue).map(id -> new SpiffeId(id.trustDomain().toLowerCase(Locale.ROOT),
-        id.namespace().toLowerCase(Locale.ROOT), id.serviceAccount().toLowerCase(Locale.ROOT)));
+    return SpiffeId.parse(headerValue).map(K8sDestinationAudienceValidator::lowerCased);
   }
 
   private Optional<String> pathFromHeader(final HttpServletRequest request) {
-    final String headerValue = request.getHeader(pathHeader);
-    if (headerValue == null || headerValue.isEmpty()) {
+    final String headerValue = trustedHeaderValue(request, pathHeader);
+    if (headerValue == null) {
       return Optional.empty();
     }
     final String rawPath;
@@ -702,41 +796,6 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
       rawPath = queryOrFragment < 0 ? headerValue : headerValue.substring(0, queryOrFragment);
     }
     return AudienceResource.normalizeAndTidy(rawPath);
-  }
-
-  /**
-   * The destination to record in the audit trail of a delegated token's audience check. The server
-   * name and SPIFFE id are the raw values of their configured headers, so that a value which fails to
-   * parse, and so failed the check, is still recorded as the caller sent it.
-   */
-  private DelegatedRequestAuditing.Destination auditedDestination(final HttpServletRequest request) {
-    return new DelegatedRequestAuditing.Destination(configuredHeaderValue(request, serverNameHeader),
-        configuredHeaderValue(request, namespaceFromSpiffeIdHeader), auditedPath(request));
-  }
-
-  /**
-   * The destination path to record in the audit trail, which depends on whether
-   * {@link #PATH_HEADER_PARAM} is configured:
-   * <ul>
-   *   <li>Not configured: the path is not part of the audience check at all (see
-   *   {@link #matchesPath}), so the request URI is recorded instead, as the path the request reached
-   *   Knox on. It is context only, not something the token was checked against.</li>
-   *   <li>Configured, and the header holds a parseable path: that path, normalized exactly as it was
-   *   when compared with the {@code aud} entries.</li>
-   *   <li>Configured, but the header is missing or unparseable: the check failed for that reason, so
-   *   the raw header value is recorded to show what was sent, minus any query string, which may carry
-   *   credentials; {@code null} (recorded as an empty value) if the header is missing.</li>
-   * </ul>
-   */
-  private String auditedPath(final HttpServletRequest request) {
-    if (pathHeader == null) {
-      return request.getRequestURI();
-    }
-    final Optional<String> checkedPath = pathFromHeader(request);
-    if (checkedPath.isPresent()) {
-      return checkedPath.get();
-    }
-    return DelegatedRequestAuditing.withoutQuery(request.getHeader(pathHeader));
   }
 
   private static String configuredHeaderValue(final HttpServletRequest request, final String headerName) {
@@ -781,6 +840,127 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     return VALIDATION_METHOD_VALUE;
   }
 
+  /**
+   * Everything this request's trusted headers say about its destination and its source, read and
+   * parsed once and then shared by the audience check and the audit record, so the two can never
+   * disagree about what arrived.
+   *
+   * <p>Each header has three states -- not configured, configured but carrying nothing usable, and
+   * usable -- and callers need to tell them apart. The {@code ...Unusable()} predicates answer
+   * that, so no caller assembles "header configured AND value empty" itself, and the accessors
+   * below are only meaningful once the matching predicate is false.
+   *
+   * <p>This is an instance of a validator shared by every concurrent request, so one of these is
+   * built per request and none of it may move into a field.
+   */
+  private final class RequestDestination {
+    private final Optional<String> spiffeIdNamespace;
+    private final Optional<DestinationServiceName> serverName;
+    private final Optional<String> checkedPath;
+    private final Optional<SpiffeId> sourceSpiffeId;
+    private final String rawDestinationSpiffeId;
+    private final String rawServerName;
+    private final String rawPath;
+    private final String rawSourceSpiffeId;
+
+    RequestDestination(final HttpServletRequest request) {
+      spiffeIdNamespace =
+          namespaceFromSpiffeIdHeader == null ? Optional.empty() : namespaceFromHeader(request);
+      serverName = serverNameHeader == null ? Optional.empty() : destinationServiceNameFromHeader(request);
+      checkedPath = pathHeader == null ? Optional.empty() : pathFromHeader(request);
+      sourceSpiffeId = sourceSpiffeIdHeader == null ? Optional.empty() : sourceSpiffeIdFromHeader(request);
+      rawDestinationSpiffeId = configuredHeaderValue(request, namespaceFromSpiffeIdHeader);
+      rawServerName = configuredHeaderValue(request, serverNameHeader);
+      rawPath = JwtRequestAuditing.withoutQuery(configuredHeaderValue(request, pathHeader));
+      rawSourceSpiffeId = configuredHeaderValue(request, sourceSpiffeIdHeader);
+    }
+
+    boolean destinationSpiffeIdUnusable() {
+      return namespaceFromSpiffeIdHeader != null && spiffeIdNamespace.isEmpty();
+    }
+
+    boolean serverNameUnusable() {
+      return serverNameHeader != null && serverName.isEmpty();
+    }
+
+    boolean sourceSpiffeIdUnusable() {
+      return sourceSpiffeIdHeader != null && sourceSpiffeId.isEmpty();
+    }
+
+    /** Whether the path is no part of this check, the header not being configured at all. */
+    boolean pathNotCompared() {
+      return pathHeader == null;
+    }
+
+    boolean pathUnusable() {
+      return pathHeader != null && checkedPath.isEmpty();
+    }
+
+    /** Whether both namespace sources are usable and name different namespaces. */
+    boolean namespaceSourcesDisagree() {
+      return spiffeIdNamespace.isPresent() && serverName.isPresent()
+          && !spiffeIdNamespace.get().equals(serverName.get().namespace());
+    }
+
+    /** The destination namespace, preferring the SPIFFE id and falling back to the server name. */
+    String namespace() {
+      return spiffeIdNamespace.orElseGet(() -> serverName.map(DestinationServiceName::namespace).orElse(null));
+    }
+
+    String serviceName() {
+      return serverName.map(DestinationServiceName::serviceName).orElse(null);
+    }
+
+    /** The path that is compared; only meaningful when neither path predicate holds. */
+    String path() {
+      return checkedPath.orElse(null);
+    }
+
+    String spiffeIdNamespace() {
+      return spiffeIdNamespace.orElse(null);
+    }
+
+    String serverNameNamespace() {
+      return serverName.map(DestinationServiceName::namespace).orElse(null);
+    }
+
+    Optional<SpiffeId> sourceSpiffeId() {
+      return sourceSpiffeId;
+    }
+
+    String rawDestinationSpiffeId() {
+      return rawDestinationSpiffeId;
+    }
+
+    String rawServerName() {
+      return rawServerName;
+    }
+
+    String rawSourceSpiffeId() {
+      return rawSourceSpiffeId;
+    }
+
+    /**
+     * The request context for the audience record: the value that is compared where the header was
+     * usable and the value that arrived where it was not, left null where the header is not
+     * configured. Read for the record alone, so it can never fail the request.
+     */
+    JwtRequestAuditing.AudienceCheck auditedCheck() {
+      final JwtRequestAuditing.AudienceCheck check = new JwtRequestAuditing.AudienceCheck();
+      check.destService = rawServerName;
+      check.destSpiffeId = rawDestinationSpiffeId;
+      check.sourceSpiffeId = rawSourceSpiffeId;
+      if (pathHeader != null) {
+        check.destPath = checkedPath.orElse(rawPath);
+        if (pathHeaderFromUrl) {
+          check.destUrl = rawPath;
+        }
+      }
+      return check;
+    }
+
+  }
+
   private record ClusterDomain(String host, int port) {
     /**
      * Parses an admin-configured allow-list entry the same way
@@ -812,8 +992,33 @@ public class K8sDestinationAudienceValidator implements RequestAudienceValidator
     }
   }
 
+  /** All three components lower-cased, so every comparison against one is a plain equals. */
+  private static SpiffeId lowerCased(final SpiffeId id) {
+    return new SpiffeId(id.trustDomain().toLowerCase(Locale.ROOT),
+        id.namespace().toLowerCase(Locale.ROOT), id.serviceAccount().toLowerCase(Locale.ROOT));
+  }
+
   private static String blankToNull(final String value) {
     return (value == null || value.trim().isEmpty()) ? null : value.trim();
+  }
+
+  /**
+   * A boolean parameter that rejects a value which is neither {@code true} nor {@code false}.
+   * {@link Boolean#parseBoolean} reads anything else as false, which for a parameter whose false
+   * value relaxes a check would let a typo turn the relaxation on.
+   */
+  private static boolean strictBooleanOrDefault(final FilterConfig filterConfig, final String name,
+      final boolean defaultValue) throws ServletException {
+    final String value = filterConfig.getInitParameter(name);
+    if (value == null || value.trim().isEmpty()) {
+      return defaultValue;
+    }
+    final String trimmed = value.trim();
+    if (!"true".equalsIgnoreCase(trimmed) && !"false".equalsIgnoreCase(trimmed)) {
+      throw new ServletException(String.format(Locale.ROOT,
+          "%s must be true or false, but is: %s", name, value));
+    }
+    return Boolean.parseBoolean(trimmed);
   }
 
   private static String paramOrDefault(final FilterConfig filterConfig, final String name, final String defaultValue) {

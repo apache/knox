@@ -468,7 +468,7 @@ public abstract class AbstractJWTFilter implements Filter {
           auditor.audit( Action.AUTHENTICATION , sourceUri, ResourceType.URI, ActionOutcome.SUCCESS );
         } else {
           auditor.audit( Action.AUTHENTICATION , sourceUri, ResourceType.URI, ActionOutcome.SUCCESS,
-              DelegatedRequestAuditing.field("act_chain", actorChain) + DelegatedRequestAuditing.destinationFields(request) );
+              JwtRequestAuditing.field("act_chain", actorChain) );
         }
       }
     }
@@ -838,7 +838,7 @@ public abstract class AbstractJWTFilter implements Filter {
           // The reason can carry request header values and unverified claims, so it is sanitized.
           if (audienceValidationResult.message() != null) {
             log.failedToValidateAudience(displayableToken, displayableTokenId,
-                DelegatedRequestAuditing.displayText(audienceValidationResult.message()));
+                JwtRequestAuditing.displayText(audienceValidationResult.message()));
           } else {
             log.failedToValidateAudience(displayableToken, displayableTokenId);
           }
@@ -864,7 +864,7 @@ public abstract class AbstractJWTFilter implements Filter {
 
   private void rejectToken(final HttpServletRequest request, final HttpServletResponse response, final JWT token,
       final int status, final String error, final String auditReason, final String auditDetail) throws IOException {
-    DelegatedRequestAuditing.rejected(request, token, auditReason, auditDetail);
+    JwtRequestAuditing.rejected(request, token, auditReason, auditDetail);
     handleValidationError(request, response, status, error);
   }
 
