@@ -75,4 +75,17 @@ public class IpAddressValidatorTest {
 
     assertTrue("Should have validated 293.168.1.1", ipv.validateIpAddress("293.168.1.1"));
   }
+
+  @Test
+  public void testSpacesAfterCommasAreIgnored() {
+    final IpAddressValidator validator = new IpAddressValidator("10.0.0.1, 10.0.0.2, 192.168.*");
+    assertTrue(validator.validateIpAddress("10.0.0.2"));
+    assertTrue(validator.validateIpAddress("192.168.1.1"));
+    assertFalse(validator.validateIpAddress("10.0.0.3"));
+  }
+
+  @Test
+  public void testLeadingWildcardDoesNotMatchEveryAddress() {
+    assertFalse(new IpAddressValidator("*.1").validateIpAddress("10.0.0.3"));
+  }
 }
