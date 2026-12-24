@@ -46,8 +46,13 @@ public class PathAclParser {
         final AclParser aclParser = new AclParser();
         final Template urlPatternTemplate;
         if (acls != null) {
-          final String path = acls.substring(0, acls.indexOf(';'));
-          final String aclRules = acls.substring(acls.indexOf(';') + 1);
+          final int separatorIndex = acls.indexOf(';');
+          if (separatorIndex < 0) {
+            log.invalidAclsFoundForResource(rules.getKey());
+            throw new InvalidACLException("Invalid Path ACLs specified for rule: " + rules.getKey());
+          }
+          final String path = acls.substring(0, separatorIndex);
+          final String aclRules = acls.substring(separatorIndex + 1);
 
           log.aclsFoundForResource(rules.getKey());
           if (StringUtils.isBlank(path) || StringUtils.isBlank(aclRules)) {
