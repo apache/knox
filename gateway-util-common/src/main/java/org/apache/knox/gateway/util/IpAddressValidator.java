@@ -18,7 +18,6 @@
 package org.apache.knox.gateway.util;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -57,12 +56,17 @@ public class IpAddressValidator {
     String[] ips = commaSeparatedIpAddresses.split(",");
     ipaddr = new ArrayList<>();
     wildCardIPs = new ArrayList<>();
-    Collections.addAll(ipaddr, ips);
+    for (String ip : ips) {
+      String trimmed = ip.trim();
+      if (!trimmed.isEmpty()) {
+        ipaddr.add(trimmed);
+      }
+    }
     if (!ipaddr.contains("*")) {
       anyIP = false;
       // check whether there are any wildcarded ip's - example: 192.* or 192.168.* or 192.168.1.*
       for (String addr : ipaddr) {
-        if (addr.contains("*")) {
+        if (addr.contains("*") && addr.lastIndexOf('*') > 0) {
           wildCardIPs.add(addr.substring(0, addr.lastIndexOf('*')));
         }
       }
