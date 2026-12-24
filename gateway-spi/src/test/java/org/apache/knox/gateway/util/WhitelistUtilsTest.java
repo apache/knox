@@ -169,6 +169,19 @@ public class WhitelistUtilsTest {
         RegExUtils.checkWhitelist(whitelist, "https://localhost:9099/"));
   }
 
+  @Test
+  public void testDomainWithRegexMetacharactersIsNotUsed() {
+    final String serviceRole = "TEST";
+
+    String whitelist =
+        doTestGetDispatchWhitelist(createMockGatewayConfig(Collections.singletonList(serviceRole), null),
+                                   "localhost",
+                                   "a.b|[\\s\\S]*",
+                                   serviceRole);
+    assertNotNull(whitelist);
+    assertFalse(RegExUtils.checkWhitelist(whitelist, "https://evil.example:443/"));
+  }
+
   private String doTestGetDispatchWhitelist(GatewayConfig config, String serviceRole) {
     return doTestGetDispatchWhitelist(config, "localhost", serviceRole);
   }
