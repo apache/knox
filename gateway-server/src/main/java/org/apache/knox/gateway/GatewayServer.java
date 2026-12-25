@@ -1067,6 +1067,7 @@ public class GatewayServer {
 
       if( contexts.isRunning() && !newContext.isRunning() ) {
         newContext.start();
+        contexts.manage( newContext );
         if(!newContext.isAvailable()) {
           throw newContext.getUnavailableException();
         }
