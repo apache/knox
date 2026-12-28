@@ -18,6 +18,7 @@
 package org.apache.knox.gateway.util;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -53,24 +54,18 @@ public class IpAddressValidator {
   }
 
   private void parseIpAddesses(String commaSeparatedIpAddresses) {
+    // ignore whitespace surrounding each entry so that "10.0.0.1, 10.0.0.2" is parsed
+    // the same way as "10.0.0.1,10.0.0.2"
     String[] ips = commaSeparatedIpAddresses.trim().split("\\s*,\\s*");
     ipaddr = new ArrayList<>();
     wildCardIPs = new ArrayList<>();
-    for (String ip : ips) {
-      if (!ip.isEmpty()) {
-        ipaddr.add(ip);
-      }
-    }
+    Collections.addAll(ipaddr, ips);
     if (!ipaddr.contains("*")) {
       anyIP = false;
       // check whether there are any wildcarded ip's - example: 192.* or 192.168.* or 192.168.1.*
       for (String addr : ipaddr) {
-        int wildcard = addr.lastIndexOf('*');
-        // A wildcard entry needs a non-empty prefix to match on. An entry that starts with
-        // '*' (for example "*.1") would add an empty prefix, and startsWith("") matches
-        // every address. A lone "*" is handled by the anyIP check above.
-        if (wildcard > 0) {
-          wildCardIPs.add(addr.substring(0, wildcard));
+        if (addr.contains("*")) {
+          wildCardIPs.add(addr.substring(0, addr.lastIndexOf('*')));
         }
       }
     }

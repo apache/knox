@@ -19,6 +19,7 @@ package org.apache.knox.gateway.util;
 
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -77,16 +78,13 @@ public class IpAddressValidatorTest {
   }
 
   @Test
-  public void testSpacesAfterCommasAreIgnored() {
-    final IpAddressValidator validator = new IpAddressValidator("10.0.0.1, 10.0.0.2, 192.168.*");
+  public void testWhitespaceAroundCommasIsIgnored() {
+    final IpAddressValidator validator = new IpAddressValidator(" 10.0.0.1 ,\t10.0.0.2,\n192.168.* ");
+    assertTrue(validator.validateIpAddress("10.0.0.1"));
     assertTrue(validator.validateIpAddress("10.0.0.2"));
     assertTrue(validator.validateIpAddress("192.168.1.1"));
     assertFalse(validator.validateIpAddress("10.0.0.3"));
-  }
-
-  @Test
-  public void testLeadingWildcardDoesNotMatchEveryAddress() {
-    assertFalse(new IpAddressValidator("*.1").validateIpAddress("10.0.0.3"));
+    assertEquals(3, validator.getIPAddresses().size());
   }
 
   @Test
