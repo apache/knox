@@ -88,4 +88,11 @@ public class IpAddressValidatorTest {
   public void testLeadingWildcardDoesNotMatchEveryAddress() {
     assertFalse(new IpAddressValidator("*.1").validateIpAddress("10.0.0.3"));
   }
+
+  @Test
+  public void testLoneStarWildcardStillAcceptsAnyAddress() {
+    final IpAddressValidator validator = new IpAddressValidator("10.0.0.1, *");
+    assertTrue(validator.allowsAnyIP());
+    assertTrue(validator.validateIpAddress("10.0.0.3"));
+  }
 }
