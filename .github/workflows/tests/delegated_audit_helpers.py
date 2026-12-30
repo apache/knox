@@ -33,6 +33,9 @@ from common_utils import gateway_base_url, knox_get
 
 DESTINATION_PATH = "/gateway/knoxauthtoken/auth/api/v1/pre"
 SERVER_NAME_HEADER = "x-dest-server-name"
+# Knox adopts this inbound header as the audit correlation id (GatewayFilter and
+# CorrelationHandler), which is how a test can know a request id before it is made.
+REQUEST_ID_HEADER = "X-Request-Id"
 
 AUDIT_LOG = os.path.join(os.environ.get("KNOX_LOGS_DIR", "/knox-logs"), "gateway-audit.log")
 AUDIT_WAIT_SEC = 10.0
@@ -93,22 +96,46 @@ def call_destination(token: str, destination_service: str) -> tuple[requests.Res
     return response, uri
 
 
-def audit_records_for(testcase, uri: str) -> list[AuditRecord]:
-    """Return every record of the request to ``uri``, once its "Response status" record is in.
+def _audit_records(testcase, uri: str | None = None,
+                   request_id: str | None = None) -> list[AuditRecord]:
+    """Poll until the selected request has its "Response status" record, then return its records.
 
-    Only some of the records carry the query string, so they are matched by request id.
+    The request ids are resolved on every poll, not once up front, because the record that names
+    ``uri`` may not have been written yet when the first poll runs.
     """
     deadline = time.monotonic() + AUDIT_WAIT_SEC
     while True:
         all_records = [record for record in map(_parse, read_audit_log(testcase))
                        if record is not None]
-        request_ids = {record.request_id for record in all_records if record.resource == uri}
+        if request_id is None:
+            request_ids = {record.request_id for record in all_records if record.resource == uri}
+        else:
+            request_ids = {request_id}
         records = [record for record in all_records if record.request_id in request_ids]
         completed = any(record.action == "access" and record.message.startswith("Response status")
                         for record in records)
         if completed or time.monotonic() >= deadline:
             return records
         time.sleep(0.25)
+
+
+def audit_records_for(testcase, uri: str) -> list[AuditRecord]:
+    """Return every record of the request to ``uri``, once its "Response status" record is in.
+
+    Only some of the records carry the query string, so they are matched by request id.
+    """
+    return _audit_records(testcase, uri=uri)
+
+
+def audit_records_for_request_id(testcase, request_id: str) -> list[AuditRecord]:
+    """Return every record Knox correlated to ``request_id``, once the request is complete.
+
+    Knox adopts an inbound REQUEST_ID_HEADER value as the audit correlation id, generating one
+    only when the header is absent, so a caller that sends the header knows the request id before
+    the response arrives. That identifies a request whose own path is shared with other requests,
+    which is what matching on the resource column cannot do.
+    """
+    return _audit_records(testcase, request_id=request_id)
 
 
 def records_with_action(records: list[AuditRecord], action: str) -> list[AuditRecord]:
