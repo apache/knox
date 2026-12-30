@@ -96,25 +96,11 @@ and a request that produced one with OUTCOME `success` can still be rejected
 afterwards. Where the ordering places the check is a property of the
 authentication filter, not of whichever validator is configured.
 
-##### Finding a token's later use from the id it was issued with #####
+##### Token ID audit format #####
 
-A record that reports **issuing** a token carries the token's full Knox id; the
-token service's `token_exchange_minted` is one. A record that reports a token
-being **used** carries that same id shortened, so the two do not match as
-written. To search for a token's use, shorten its id the same way first.
-
-For the usual UUID-shaped id, the shortened form is everything before the first
-dash, then `...`, then everything after the last dash:
-
-    issued:   issued_token_jti=3f2a1b4c-9d8e-4f7a-b6c5-0a1b2c3d4e5f
-    search:   3f2a1b4c...0a1b2c3d4e5f
-
-For an id that is not UUID-shaped, it is the first three characters, then `...`,
-then the last three. An id shorter than seven characters is not shortened and
-can be searched as it is.
-
-The shortened form is what every record naming a token it did not issue uses, so
-one search finds all of them.
+An abbreviated token ID is audited for improved security. The value
+on minting and validation will match. The shortened for is documented
+in `org.apache.knox.gateway.util.Tokens.getTokenIDDisplayText`.
 
 #### Audit log rotation ####
 

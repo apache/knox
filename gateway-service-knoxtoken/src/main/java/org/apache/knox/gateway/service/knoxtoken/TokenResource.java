@@ -1390,7 +1390,7 @@ public class TokenResource {
     if (!Boolean.TRUE.equals(request.getAttribute(CommonTokenConstants.TOKEN_EXCHANGE_REQUEST_ATTR))) {
       return;
     }
-    final String jti = TokenUtils.getTokenId(token);
+    final String jti = Tokens.getTokenIDDisplayText(TokenUtils.getTokenId(token));
     auditor.audit(Action.TOKEN_EXCHANGE, issuedSubject, ResourceType.PRINCIPAL, ActionOutcome.SUCCESS,
         "event_type=token_exchange_minted issued_token_jti=" + jti
             + " issued_token_expiry=" + expires + " issued_subject=" + issuedSubject);
