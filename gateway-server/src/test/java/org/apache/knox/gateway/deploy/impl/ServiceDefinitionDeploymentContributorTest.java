@@ -24,6 +24,7 @@ import org.apache.knox.gateway.descriptor.FilterDescriptor;
 import org.apache.knox.gateway.descriptor.FilterParamDescriptor;
 import org.apache.knox.gateway.descriptor.ResourceDescriptor;
 import org.apache.knox.gateway.descriptor.impl.GatewayDescriptorImpl;
+import org.apache.knox.gateway.dispatch.GatewayDispatchFilter;
 import org.apache.knox.gateway.filter.rewrite.api.UrlRewriteRulesDescriptor;
 import org.apache.knox.gateway.service.definition.CustomDispatch;
 import org.apache.knox.gateway.service.definition.Rewrite;
@@ -32,6 +33,7 @@ import org.apache.knox.gateway.service.definition.ServiceDefinition;
 import org.apache.knox.gateway.topology.Provider;
 import org.apache.knox.gateway.topology.Service;
 import org.apache.knox.gateway.topology.Topology;
+import org.apache.knox.gateway.websockets.WebSocketDispatchFilter;
 import org.easymock.EasyMock;
 import org.junit.Test;
 
@@ -364,6 +366,130 @@ public class ServiceDefinitionDeploymentContributorTest {
 
     assertEquals("test1abc", fparamKeyVal.get("test1"));
     assertEquals("test2def", fparamKeyVal.get("test2"));
+  }
+
+  /*
+   * WebSocket upgrades are performed by a filter placed in front of whichever dispatch a
+   * service resolves to, for every service, so the upgrade always runs behind the provider
+   * chain and no service (custom, HA or topology-overridden) has to opt in.
+   */
+
+  @Test
+  public void testWebSocketUpgradePrecedesHaDispatch() throws Exception {
+    final List<FilterDescriptor> filters =
+        contributeDispatchFilters(true, true, dispatch("TestDispatch", "TestHADispatch"), null);
+    assertWebSocketUpgradeThenDispatch(filters, "TestHADispatch");
+  }
+
+  @Test
+  public void testWebSocketUpgradePrecedesTopologyDispatchOverride() throws Exception {
+    final List<FilterDescriptor> filters = contributeDispatchFilters(true, false,
+        dispatch("TestDispatch", "TestHADispatch"), dispatch("TopologyDispatch", null));
+    assertWebSocketUpgradeThenDispatch(filters, "TopologyDispatch");
+  }
+
+  @Test
+  public void testWebSocketUpgradePrecedesDefaultDispatch() throws Exception {
+    // Default dispatch is contributed through the context (the "http-client" contributor),
+    // after the upgrade filter has been added to the resource.
+    final List<FilterDescriptor> filters = contributeDispatchFilters(true, false, null, null);
+    assertEquals(1, filters.size());
+    assertEquals(ServiceDefinitionDeploymentContributor.WEBSOCKET_UPGRADE_FILTER_NAME, filters.get(0).name());
+    assertEquals("dispatch", filters.get(0).role());
+    assertEquals(WebSocketDispatchFilter.class.getName(), filters.get(0).impl());
+  }
+
+  @Test
+  public void testNoWebSocketUpgradeWhenWebsocketDisabled() throws Exception {
+    final List<FilterDescriptor> filters =
+        contributeDispatchFilters(false, true, dispatch("TestDispatch", "TestHADispatch"), null);
+    assertEquals(1, filters.size());
+    assertEquals(GatewayDispatchFilter.class.getName(), filters.get(0).impl());
+  }
+
+  private static void assertWebSocketUpgradeThenDispatch(final List<FilterDescriptor> filters,
+                                                         final String dispatchImpl) {
+    assertEquals(2, filters.size());
+    assertEquals(ServiceDefinitionDeploymentContributor.WEBSOCKET_UPGRADE_FILTER_NAME, filters.get(0).name());
+    assertEquals(WebSocketDispatchFilter.class.getName(), filters.get(0).impl());
+    assertEquals(GatewayDispatchFilter.class.getName(), filters.get(1).impl());
+    String actualDispatchImpl = null;
+    for (FilterParamDescriptor param : filters.get(1).params()) {
+      if ("dispatch-impl".equals(param.name())) {
+        actualDispatchImpl = param.value();
+      }
+    }
+    assertEquals(dispatchImpl, actualDispatchImpl);
+  }
+
+  private static CustomDispatch dispatch(final String className, final String haClassName) {
+    final CustomDispatch dispatch = EasyMock.createNiceMock(CustomDispatch.class);
+    EasyMock.expect(dispatch.getClassName()).andReturn(className).anyTimes();
+    EasyMock.expect(dispatch.getHaClassName()).andReturn(haClassName).anyTimes();
+    EasyMock.expect(dispatch.getHaContributorName()).andReturn(null).anyTimes();
+    EasyMock.expect(dispatch.getContributorName()).andReturn(null).anyTimes();
+    EasyMock.replay(dispatch);
+    return dispatch;
+  }
+
+  /** Contributes a one-route WEBSOCKET service and returns the filters on its resource. */
+  private static List<FilterDescriptor> contributeDispatchFilters(final boolean websocketEnabled,
+      final boolean haEnabled, final CustomDispatch serviceDefinitionDispatch,
+      final CustomDispatch topologyDispatch) throws Exception {
+    final String role = "WEBSOCKET";
+
+    final ServiceDefinition svcDef = EasyMock.createNiceMock(ServiceDefinition.class);
+    EasyMock.expect(svcDef.getRole()).andReturn(role).anyTimes();
+    final Route route = EasyMock.createNiceMock(Route.class);
+    EasyMock.expect(route.getRewrites()).andReturn(new ArrayList<>()).anyTimes();
+    EasyMock.replay(route);
+    final List<Route> routes = new ArrayList<>();
+    routes.add(route);
+    EasyMock.expect(svcDef.getRoutes()).andReturn(routes).anyTimes();
+    EasyMock.expect(svcDef.getDispatch()).andReturn(serviceDefinitionDispatch).anyTimes();
+    EasyMock.replay(svcDef);
+
+    final UrlRewriteRulesDescriptor rules = EasyMock.createNiceMock(UrlRewriteRulesDescriptor.class);
+    EasyMock.replay(rules);
+
+    final GatewayConfig gc = EasyMock.createNiceMock(GatewayConfig.class);
+    EasyMock.expect(gc.isWebsocketEnabled()).andReturn(websocketEnabled).anyTimes();
+    EasyMock.replay(gc);
+
+    final Topology topology = EasyMock.createNiceMock(Topology.class);
+    final List<Provider> providers = new ArrayList<>();
+    if (haEnabled) {
+      final Provider haProvider = EasyMock.createNiceMock(Provider.class);
+      EasyMock.expect(haProvider.getRole()).andReturn("ha").anyTimes();
+      EasyMock.expect(haProvider.isEnabled()).andReturn(true).anyTimes();
+      final Map<String, String> haParams = new HashMap<>();
+      haParams.put(role, "enabled=true");
+      EasyMock.expect(haProvider.getParams()).andReturn(haParams).anyTimes();
+      EasyMock.replay(haProvider);
+      providers.add(haProvider);
+    }
+    EasyMock.expect(topology.getProviders()).andReturn(providers).anyTimes();
+    EasyMock.replay(topology);
+
+    final TestGatewayDescriptor gd = new TestGatewayDescriptor();
+    final DeploymentContext context = EasyMock.createNiceMock(DeploymentContext.class);
+    EasyMock.expect(context.getDescriptor("rewrite")).andReturn(rules).anyTimes();
+    EasyMock.expect(context.getGatewayConfig()).andReturn(gc).anyTimes();
+    EasyMock.expect(context.getTopology()).andReturn(topology).anyTimes();
+    EasyMock.expect(context.getGatewayDescriptor()).andReturn(gd).anyTimes();
+    EasyMock.replay(context);
+
+    final Service service = EasyMock.createNiceMock(Service.class);
+    EasyMock.expect(service.getRole()).andReturn(role).anyTimes();
+    EasyMock.expect(service.getParams()).andReturn(new HashMap<>()).anyTimes();
+    EasyMock.expect(service.getDispatch()).andReturn(topologyDispatch).anyTimes();
+    EasyMock.replay(service);
+
+    new ServiceDefinitionDeploymentContributor(svcDef, rules).contributeService(context, service);
+
+    final List<ResourceDescriptor> resources = gd.resources();
+    assertEquals(1, resources.size());
+    return resources.get(0).filters();
   }
 
   private static class TestGatewayDescriptor extends GatewayDescriptorImpl {

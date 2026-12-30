@@ -34,6 +34,22 @@ By default WebSocket functionality is disabled, it can be easily enabled by chan
 
 Service and rewrite rules need to changed accordingly to match the appropriate websocket context.
 
+### Security ###
+
+A WebSocket upgrade to a topology service goes through that topology's provider chain, exactly
+like an HTTP request to the same service: authentication, identity assertion and authorization
+run before the upgrade, and a request they reject is refused with the same status its HTTP
+request would get and is never upgraded. Identity assertion also applies to the backend
+handshake: client-supplied impersonation parameters (`doAs`, `user.name` and any configured in
+`impersonation.params`) are replaced by the asserted principal.
+
+The service definition's policies decide which providers apply. A service that declares
+`<policy role="authentication" name="Anonymous"/>`, as the example below does, accepts upgrades
+without authentication, just as it accepts its HTTP requests; leave that policy out to require
+the topology's authentication provider.
+
+Open WebSocket sessions are not closed when their topology is redeployed.
+
 ### Example ###
 
 In the following sample configuration we assume that the backend WebSocket URL is ws://myhost:9999/ws. And 'gateway.websocket.feature.enabled' property is set to 'true' as shown above.

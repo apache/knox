@@ -42,12 +42,6 @@ Webshell is not turned on by default. To enable Webshell following properties ne
         <value>true</value>
         <description>Enable/Disable webshell feature.</description>
     </property>
-    <!-- in case JWT cookie validation for websockets is needed -->
-    <property>
-        <name>gateway.websocket.JWT.validation.feature.enabled</name>
-        <value>true</value>
-        <description>Enable/Disable websocket JWT validation feature.</description>
-    </property>
 
 Create a sudoers file `/etc/sudoers.d/knox` (assuming, Apache Knox process is running as user `knox`) with mappings for all the users that need WebShell acess on the machine running Apache Knox. 
 

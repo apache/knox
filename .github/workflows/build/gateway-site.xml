@@ -71,13 +71,6 @@ limitations under the License.
         <description>Web Shell buffer size for reading</description>
     </property>
 
-    <!-- @since 2.0.0 websocket JWT validation configs -->
-    <property>
-        <name>gateway.websocket.JWT.validation.feature.enabled</name>
-        <value>true</value>
-        <description>Enable/Disable websocket JWT validation at websocket layer.</description>
-    </property>
-
     <!-- @since 1.5.0 homepage logout -->
     <property>
         <name>knox.homepage.logout.enabled</name>

@@ -167,12 +167,26 @@ public class ProxyWebSocketAdapter extends Session.Listener.AbstractAutoDemandin
     try {
       backendSession = container.connectToServer(backendSocket, backendConfig, backend);
       LOG.onConnectionOpen(backend.toString());
-    } catch (DeploymentException e) {
+    } catch (DeploymentException | IOException e) {
       LOG.connectionFailed(e);
-      throw new RuntimeException(e);
-    } catch (IOException e) {
-      LOG.connectionFailed(e);
-      throw new UncheckedIOException(e);
+      /*
+       * The backend is unreachable. Close the client session explicitly with
+       * 1011 (SERVER_ERROR) so the client always receives a close frame, rather
+       * than relying on a throw out of onWebSocketOpen. Whether Jetty turns that
+       * throw into a close frame depends on how the upgrade was performed: for
+       * an upgrade driven by WebSocketDispatchFilter it was only logged, and the
+       * client hung. An explicit close is deterministic on every path.
+       */
+      frontEndSession.close(StatusCode.SERVER_ERROR, "Unable to connect to backend", Callback.NOOP);
+      /*
+       * Release the backend client container (and its HttpClient, already started
+       * by connectToServer) now rather than when the client finishes the close
+       * handshake or the idle timeout fires. cleanup() runs only once, so the
+       * later onWebSocketClose is a no-op; frontendSession is not yet assigned,
+       * so it cannot replace the 1011 with a normal close.
+       */
+      cleanup();
+      return;
     }
 
     remoteLock.lock();
