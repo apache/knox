@@ -99,7 +99,7 @@ authentication filter, not of whichever validator is configured.
 ##### Token ID audit format #####
 
 An abbreviated token ID is audited for improved security. The value
-on minting and validation will match. The shortened for is documented
+on minting and validation will match. The shortened form is documented
 in `org.apache.knox.gateway.util.Tokens.getTokenIDDisplayText`.
 
 #### Audit log rotation ####
