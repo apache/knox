@@ -29,6 +29,11 @@ import org.apache.knox.test.TestUtils;
 import org.apache.knox.test.category.ReleaseTest;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eclipse.jetty.ee10.servlet.SessionHandler;
+import org.eclipse.jetty.server.Server;
+import org.eclipse.jetty.session.DefaultSessionCache;
+import org.eclipse.jetty.session.DefaultSessionIdManager;
+import org.eclipse.jetty.session.SessionIdManager;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
@@ -40,6 +45,7 @@ import java.io.File;
 import java.io.FilenameFilter;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.Map;
@@ -248,6 +254,54 @@ public class GatewayDeployFuncTest {
     assertThat( topoDir.listFiles().length, is( 0 ) );
     assertThat( deployDir.listFiles().length, is( 0 ) );
     LOG_EXIT();
+  }
+
+  @Test( timeout = TestUtils.LONG_TIMEOUT )
+  public void testSessionOfTopologyDeployedAtRuntimeExpires() throws Exception {
+    LOG_ENTER();
+    long sleep = 200;
+    String username = "guest";
+    String password = "guest-password";
+    String serviceUrl = clusterUrl + "/test-service-path/test-service-resource";
+
+    // The gateway is already running, so the topology is deployed into a started Jetty server.
+    writeTestTopology( "test-cluster", createTopology() );
+    waitForAccess( serviceUrl, username, password, sleep );
+
+    Server jetty = getJetty();
+    for( SessionHandler sessionHandler : jetty.getDescendants( SessionHandler.class ) ) {
+      sessionHandler.setMaxInactiveInterval( 1 );
+    }
+    DefaultSessionIdManager sessionIdManager = (DefaultSessionIdManager) jetty.getBean( SessionIdManager.class );
+    sessionIdManager.getSessionHouseKeeper().setIntervalSec( 1 );
+
+    long sessionsBefore = countSessions( jetty );
+    given().auth().preemptive().basic( username, password )
+        .then().statusCode( HttpStatus.SC_OK )
+        .when().get( serviceUrl );
+    assertThat( countSessions( jetty ), is( sessionsBefore + 1 ) );
+
+    // The session times out after one second and the house keeper runs every second.
+    long deadline = System.currentTimeMillis() + 30000;
+    while( countSessions( jetty ) > sessionsBefore && System.currentTimeMillis() < deadline ) {
+      Thread.sleep( sleep );
+    }
+    assertThat( "The expired session was not removed.", countSessions( jetty ), is( sessionsBefore ) );
+    LOG_EXIT();
+  }
+
+  private static Server getJetty() throws Exception {
+    Field field = GatewayServer.class.getDeclaredField( "jetty" );
+    field.setAccessible( true );
+    return (Server) field.get( gateway );
+  }
+
+  private static long countSessions( Server jetty ) {
+    long count = 0;
+    for( SessionHandler sessionHandler : jetty.getDescendants( SessionHandler.class ) ) {
+      count += ( (DefaultSessionCache) sessionHandler.getSessionCache() ).getSessionsCurrent();
+    }
+    return count;
   }
 
   private void waitForElapsed( long from, long total, long sleep ) throws InterruptedException {
