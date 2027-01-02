@@ -123,6 +123,7 @@ import org.apache.knox.gateway.services.security.token.impl.TokenMAC;
 import org.apache.knox.gateway.services.token.impl.JDBCTokenStateService;
 import org.apache.knox.gateway.util.AuthFilterUtils;
 import org.apache.knox.gateway.util.JsonUtils;
+import org.apache.knox.gateway.util.Tokens;
 import org.easymock.Capture;
 import org.easymock.EasyMock;
 import org.junit.After;
@@ -747,7 +748,8 @@ public class TokenServiceResourceTest {
     JWT parsedToken = new JWTToken(getTagValue(retResponse.getEntity().toString(), "access_token"));
     EasyMock.verify(auditor);
     assertTrue(message.getValue().contains("event_type=token_exchange_minted"));
-    assertTrue(message.getValue().contains("issued_token_jti=" + TokenUtils.getTokenId(parsedToken)));
+    assertTrue(message.getValue().contains("issued_token_jti=" +
+            Tokens.getTokenIDDisplayText(TokenUtils.getTokenId(parsedToken))));
     assertTrue(message.getValue().contains("issued_token_expiry="));
     assertTrue(message.getValue().contains("issued_subject=" + USER_NAME));
   }

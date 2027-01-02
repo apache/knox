@@ -77,6 +77,7 @@ topology opts out.
 """
 
 import unittest
+import uuid
 
 from requests.auth import HTTPBasicAuth
 
@@ -85,6 +86,7 @@ from common_utils import (
     get_token_claim,
     get_token_id_display_text,
     knox_get,
+    knox_post,
 )
 from client_endpoint_helpers import (
     assert_client_refusal_audited,
@@ -95,13 +97,19 @@ from client_endpoint_helpers import (
 )
 from delegated_audit_helpers import (
     DESTINATION_PATH,
+    REQUEST_ID_HEADER,
+    SERVER_NAME_HEADER,
     assert_token_not_in_audit_log,
     audit_records_for,
+    audit_records_for_request_id,
     call_destination,
+    read_audit_log,
     records_with_action,
 )
 from delegation_helpers import (
     ISSUED_TOKEN_TYPE_JWT,
+    JWT_TOKEN_TYPE,
+    TOKEN_EXCHANGE_GRANT,
     DelegationPolicyAdmin,
     assert_oauth_error,
     aud_values,
@@ -418,6 +426,76 @@ class TestDelegation(unittest.TestCase):  # pylint: disable=too-many-instance-at
             self._mint(self.tom_auth), self._mint(self.actor_auth), ACTOR_USER)
 
         self._assert_accepted_at_destination(token, ACTOR_USER)
+
+    def test_minted_delegation_token_is_traceable_to_its_use(self):
+        """KNOX-3642: the record that mints a delegation token names it as its use records do.
+
+        Minting and use are separate requests, so each is correlated here by its own
+        REQUEST_ID_HEADER rather than by a marker in the request: the exchange request carries
+        token_exchange_minted with issued_token_jti, and the request presenting the token carries
+        the audience-validation record with token_id. Both render the abbreviated id, so one
+        search over the log finds a token's mint and its uses, and the full knox.id reaches no
+        record at all. The subject and actor tokens are inputs here; no record names either by id,
+        so only the token the exchange mints can be traced this way.
+        """
+        self._actor_policy.register(
+            can_act_for_users=[TOM_USER], resource_policy={DESTINATION_RESOURCE: []})
+        # The exchange that mints the delegation token, with tom as the impersonated party and
+        # the actor as the acting party. Posted here rather than through token_exchange() only
+        # because this test has to choose the request id.
+        exchange_request_id = str(uuid.uuid4())
+        token = self._assert_delegated_token(
+            knox_post(self.delegation_url,
+                      data=[("grant_type", TOKEN_EXCHANGE_GRANT),
+                            ("subject_token", self._mint(self.tom_auth)),
+                            ("subject_token_type", JWT_TOKEN_TYPE),
+                            ("actor_token", self._mint(self.actor_auth)),
+                            ("actor_token_type", JWT_TOKEN_TYPE),
+                            ("resource", DESTINATION_RESOURCE)],
+                      headers={REQUEST_ID_HEADER: exchange_request_id}),
+            TOM_USER, ACTOR_USER, DESTINATION_RESOURCE)
+
+        # The exchange leaves exactly two token-exchange records: the pre-mint decision and the
+        # mint itself. Anything else would mean a second mint was audited for this request.
+        exchange_records = audit_records_for_request_id(self, exchange_request_id)
+        exchanges = records_with_action(exchange_records, "token-exchange")
+        self.assertEqual(sorted(record.fields.get("event_type") for record in exchanges),
+                         ["token_exchange_allowed", "token_exchange_minted"], exchange_records)
+        decision = next(record for record in exchanges
+                        if record.fields.get("event_type") == "token_exchange_allowed")
+        mint = next(record for record in exchanges
+                    if record.fields.get("event_type") == "token_exchange_minted")
+
+        # The decision record names the tokens it consumed by principal; it carries no token id.
+        self.assertEqual(decision.fields.get("actor_id"), ACTOR_USER, decision.line)
+        self.assertEqual(decision.fields.get("subject_token_sub"), TOM_USER, decision.line)
+        self.assertEqual(mint.fields.get("issued_subject"), TOM_USER, mint.line)
+
+        # Presenting the minted token is a second request, with its own records.
+        use_request_id = str(uuid.uuid4())
+        used = knox_get(
+            gateway_base_url() + DESTINATION_PATH.lstrip("/"),
+            headers={"Authorization": f"Bearer {token}",
+                     SERVER_NAME_HEADER: DESTINATION_SERVICE,
+                     REQUEST_ID_HEADER: use_request_id})
+        self.assertEqual(used.status_code, 200, used.text)
+
+        use_records = audit_records_for_request_id(self, use_request_id)
+        checks = records_with_action(use_records, "audience-validation")
+        self.assertEqual(len(checks), 1, f"expected one audience-validation record: {use_records}")
+        self.assertEqual([record.outcome
+                          for record in records_with_action(use_records, "authentication")],
+                         ["success"], use_records)
+
+        # The trace: mint and use name the token with the same value, across two request ids.
+        self.assertEqual(mint.fields.get("issued_token_jti"),
+                         checks[0].fields.get("token_id"),
+                         f"mint: {mint.line}\nuse: {checks[0].line}")
+        token_id = get_token_claim(token, "knox.id")
+        self.assertEqual(mint.fields.get("issued_token_jti"),
+                         get_token_id_display_text(token_id), mint.line)
+        for line in read_audit_log(self):
+            self.assertNotIn(token_id, line, "the audit log must not carry the full token id")
 
     def test_delegated_token_rejected_at_destination_is_audited(self):
         """KNOX-3568: rejecting a delegated token meant for another destination is audited."""
