@@ -40,7 +40,9 @@ import org.xml.sax.SAXException;
 public class XmlUtils {
 
   public static Document readXml( File file ) throws ParserConfigurationException, IOException, SAXException {
-    return readXml(Files.newInputStream(file.toPath()));
+    try (InputStream input = Files.newInputStream(file.toPath())) {
+      return readXml(input);
+    }
   }
 
   public static Document readXml( InputStream input ) throws ParserConfigurationException, IOException, SAXException {
@@ -112,3 +114,4 @@ public class XmlUtils {
   }
 
 }
+
