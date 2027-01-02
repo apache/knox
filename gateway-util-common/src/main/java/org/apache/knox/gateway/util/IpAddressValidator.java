@@ -54,7 +54,9 @@ public class IpAddressValidator {
   }
 
   private void parseIpAddesses(String commaSeparatedIpAddresses) {
-    String[] ips = commaSeparatedIpAddresses.split(",");
+    // ignore whitespace surrounding each entry so that "10.0.0.1, 10.0.0.2" is parsed
+    // the same way as "10.0.0.1,10.0.0.2"
+    String[] ips = commaSeparatedIpAddresses.trim().split("\\s*,\\s*");
     ipaddr = new ArrayList<>();
     wildCardIPs = new ArrayList<>();
     Collections.addAll(ipaddr, ips);
