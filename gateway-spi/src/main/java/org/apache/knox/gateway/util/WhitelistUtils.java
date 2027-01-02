@@ -124,7 +124,7 @@ public class WhitelistUtils {
   private static String defineWhitelistForDomain(String domain, String whitelistTemplate) {
     String whitelist = null;
 
-    if (domain != null && !domain.isEmpty()) {
+    if (domain != null && domain.matches("[A-Za-z0-9._-]+")) {
       String domainPattern = ".+" + domain.replaceAll("\\.", "\\\\.");
       whitelist = String.format(Locale.ROOT, whitelistTemplate, "(" + domainPattern + ")");
     }
