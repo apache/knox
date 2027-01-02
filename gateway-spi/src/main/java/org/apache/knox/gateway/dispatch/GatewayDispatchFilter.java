@@ -48,7 +48,7 @@ public class GatewayDispatchFilter extends AbstractGatewayFilter {
 
   private final Object lock = new Object();
 
-  private String whitelist;
+  private volatile String whitelist;
 
   private Dispatch dispatch;
 
@@ -138,7 +138,11 @@ public class GatewayDispatchFilter extends AbstractGatewayFilter {
 
       // Initialize the white list if it has not yet been initialized
       if (whitelist == null) {
-        whitelist = WhitelistUtils.getDispatchWhitelist(request);
+        synchronized (lock) {
+          if (whitelist == null) {
+            whitelist = WhitelistUtils.getDispatchWhitelist(request);
+          }
+        }
       }
 
       if (whitelist != null) {
