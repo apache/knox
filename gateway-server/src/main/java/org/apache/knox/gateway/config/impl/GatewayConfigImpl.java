@@ -124,6 +124,8 @@ public class GatewayConfigImpl extends Configuration implements GatewayConfig {
   public static final String APPLICATIONS_DIR = GATEWAY_CONFIG_FILE_PREFIX + ".applications.dir";
   public static final String HADOOP_CONF_DIR = GATEWAY_CONFIG_FILE_PREFIX + ".hadoop.conf.dir";
   public static final String FRONTEND_URL = GATEWAY_CONFIG_FILE_PREFIX + ".frontend.url";
+  public static final String METADATA_PUBLIC_CERT_ALLOWED_HOSTS = GATEWAY_CONFIG_FILE_PREFIX + ".metadata.publiccert.allowed.hosts";
+  private static final int DEFAULT_HTTPS_PORT = 443;
   private static final String TRUST_ALL_CERTS = GATEWAY_CONFIG_FILE_PREFIX + ".trust.all.certs";
   private static final String CLIENT_AUTH_NEEDED = GATEWAY_CONFIG_FILE_PREFIX + ".client.auth.needed";
   private static final String CLIENT_AUTH_EXCLUDE = GATEWAY_CONFIG_FILE_PREFIX + ".client.auth.exclude";
@@ -715,6 +717,25 @@ public class GatewayConfigImpl extends Configuration implements GatewayConfig {
   @Override
   public String getFrontendUrl() {
     return get( FRONTEND_URL, null );
+  }
+
+  @Override
+  public Set<String> getMetadataPublicCertAllowedHosts() {
+    final Set<String> allowedHosts = new HashSet<>();
+    for (String entry : getTrimmedStringCollection(METADATA_PUBLIC_CERT_ALLOWED_HOSTS)) {
+      if (StringUtils.isBlank(entry)) {
+        continue;
+      }
+      final String normalized = entry.toLowerCase(Locale.ROOT);
+      final int portSeparator = normalized.lastIndexOf(':');
+      if (portSeparator > 0 && portSeparator < normalized.length() - 1
+          && StringUtils.isNumeric(normalized.substring(portSeparator + 1))) {
+        allowedHosts.add(normalized);
+      } else {
+        allowedHosts.add(normalized + ":" + DEFAULT_HTTPS_PORT);
+      }
+    }
+    return Collections.unmodifiableSet(allowedHosts);
   }
 
   @Override

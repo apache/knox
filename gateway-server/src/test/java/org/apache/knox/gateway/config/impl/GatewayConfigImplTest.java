@@ -1030,4 +1030,18 @@ public class GatewayConfigImplTest {
 
     assertTrue(config.getQueryableConfigs(Collections.singletonList("gateway.port")).isEmpty());
   }
+
+  @Test
+  public void testMetadataPublicCertAllowedHostsDefaultsToEmpty() {
+    assertTrue(new GatewayConfigImpl().getMetadataPublicCertAllowedHosts().isEmpty());
+  }
+
+  @Test
+  public void testMetadataPublicCertAllowedHostsAreNormalized() {
+    GatewayConfigImpl config = new GatewayConfigImpl();
+    config.set(GatewayConfigImpl.METADATA_PUBLIC_CERT_ALLOWED_HOSTS, " LB.example.com , lb2.example.com:8443,, [::1]:9443, [::1] ");
+
+    assertEquals(new HashSet<>(Arrays.asList("lb.example.com:443", "lb2.example.com:8443", "[::1]:9443", "[::1]:443")),
+        config.getMetadataPublicCertAllowedHosts());
+  }
 }
